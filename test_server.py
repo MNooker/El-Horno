@@ -1,10 +1,17 @@
 """Pruebas aisladas de negocio, concurrencia, persistencia y acceso HTTP."""
-import concurrent.futures, copy, http.cookiejar, json, tempfile, threading, time, unittest
+import concurrent.futures
+import json
+import tempfile
+import threading
+import time
+import unittest
+from decimal import Decimal
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import Request, build_opener, HTTPCookieProcessor
+from urllib.request import HTTPCookieProcessor, Request, build_opener
+
 import server
-from decimal import Decimal
+
 
 class HornoTests(unittest.TestCase):
     def setUp(self):
@@ -12,12 +19,12 @@ class HornoTests(unittest.TestCase):
     def tearDown(self):self.tmp.cleanup()
     def state(self):
         with server.connect() as db:return server.read(db)
-    def transact(self,action,role='admin'):
+    def transact(self,action,role='admin',driver=None):
         with server.LOCK,server.connect() as db:
-            db.execute('BEGIN IMMEDIATE');s=server.read(db);result=server.action(s,action,role);server.write(db,s);return result
+            db.execute('BEGIN IMMEDIATE');s=server.read(db);result=server.action(s,action,role,driver);server.write(db,s);return result
     def order(self,typ='delivery',qty=1):
         tomorrow=time.localtime(time.time()+86400);at=int(time.mktime((tomorrow.tm_year,tomorrow.tm_mon,tomorrow.tm_mday,12,0,0,0,0,-1))*1000)
-        return {'action':'place','order':dict(type=typ,cart={'p0':qty},name='Prueba aislada',phone='5551234567',addr='Calle de pruebas 123',pay='cash',received=100,slot='Mañana 12:00',scheduledAt=at)}
+        return {'action':'place','order':dict(type=typ,cart={'p0':qty},expectedPrices={'p0':self.state()['products'][0]['p']},name='Prueba aislada',phone='5551234567',addr='Calle de pruebas 123',pay='cash',received=100,slot='Mañana 12:00',scheduledAt=at)}
     def test_server_computes_total_and_stock(self):
         before=self.state();a=self.order();a['order']['total']=1;result=self.transact(a,None);after=self.state();self.assertEqual(result['total'],63);self.assertEqual(after['products'][0]['s'],before['products'][0]['s']-1)
     def test_retry_does_not_duplicate_order(self):
@@ -103,6 +110,53 @@ class HornoTests(unittest.TestCase):
         for payload in [dict(action='place',order=[]),dict(action='product',product=None)]:
             with self.assertRaises(server.Invalid):self.transact(payload)
         self.assertEqual(self.state(),before)
+    def test_web_order_requires_expected_prices(self):
+        a=self.order();del a['order']['expectedPrices']
+        with self.assertRaises(server.Invalid):self.transact(a,None)
+    def test_phone_active_order_and_piece_caps(self):
+        for _ in range(server.MAX_ACTIVE_PER_PHONE):self.transact(self.order(),None)
+        with self.assertRaises(server.Invalid):self.transact(self.order(),None)
+        with self.assertRaises(server.Invalid):
+            a=self.order(qty=server.MAX_ONLINE_PIECES+1);a['order']['phone']='5559876543';self.transact(a,None)
+    def test_unattended_web_order_expires_and_restocks(self):
+        before=self.state()['products'][0]['s'];oid=self.transact(self.order(),None)['id']
+        with server.LOCK,server.connect() as db:
+            db.execute('BEGIN IMMEDIATE');s=server.read(db);o=next(o for o in s['orders'] if o['id']==oid);o['scheduledAt']=1;server.write(db,s)
+        self.transact(dict(action='stock',id='p0',delta=0));after=self.state()
+        self.assertEqual(next(o for o in after['orders'] if o['id']==oid)['status'],'cancel');self.assertEqual(after['products'][0]['s'],before)
+        self.assertTrue(all(o['status']!='cancel' for o in after['orders'] if o.get('demo')))
+    def test_role_views_limit_personal_data(self):
+        self.transact(self.order(),None);s=self.state();oid=s['orders'][0]['id']
+        self.assertEqual(server.view_for(s,None)['orders'],[])
+        self.assertTrue(all(o['type']=='pos' for o in server.view_for(s,'caja')['orders']))
+        courier=server.view_for(s,'repartidor');self.assertTrue(courier['waiting']>=1)
+        self.assertNotIn(oid,[o['id'] for o in courier['orders']])
+        offer=next(o for o in courier['orders'] if o['status']=='ready')
+        self.assertTrue(offer['approx']);self.assertTrue(all(k not in offer for k in ('phone','name','note')))
+        self.assertIn(oid,[o['id'] for o in server.view_for(s,'admin')['orders']])
+    def test_five_drivers_are_isolated(self):
+        self.assertEqual(len(server.DRIVERS),5);self.assertEqual(len({server.CREDENTIALS[f'repartidor{i}'] for i in range(1,6)}),5)
+        def ready():
+            oid=self.transact(self.order(),None)['id']
+            for op in ('progress','progress'):self.transact(dict(action=op,id=oid),'caja')
+            return oid
+        a,b=ready(),ready();d1,d2='Repartidor 1','Repartidor 2'
+        self.transact(dict(action='accept',id=a),'repartidor',d1);self.transact(dict(action='accept',id=b),'repartidor',d2)
+        with self.assertRaises(server.Invalid):self.transact(dict(action='pickup',id=a),'repartidor',d2)
+        self.transact(dict(action='pickup',id=a),'repartidor',d1)
+        s=self.state();v2=server.view_for(s,'repartidor',d2)
+        self.assertEqual(v2['me'],d2);self.assertNotIn(a,[o['id'] for o in v2['orders']]);self.assertIn(b,[o['id'] for o in v2['orders']])
+    def test_status_changes_are_audited(self):
+        oid=self.transact(self.order(),None)['id'];self.transact(dict(action='progress',id=oid),'caja')
+        log=next(o for o in self.state()['orders'] if o['id']==oid)['log'];self.assertEqual([(x['by'],x['op']) for x in log],[('cliente','place'),('caja','progress')])
+    def test_throttle_blocks_and_recovers(self):
+        for _ in range(3):server.strike('t:x')
+        with self.assertRaises(server.TooMany):server.check_limit('t:x',3,60)
+        server.forgive('t:x');server.check_limit('t:x',3,60)
+    def test_static_whitelist_decodes_before_validating(self):
+        for bad in ['/server.py','/data/accesos.json','/assets/..%2fserver.py','/assets/%2e%2e/server.py','/assets/../server.py','/assets/..%5cserver.py','/%2e%2e/server.py']:
+            self.assertFalse(server.static_ok(bad),bad)
+        self.assertTrue(server.static_ok('/index.html'));self.assertTrue(server.static_ok('/assets/logo.jpeg'))
     def test_http_privacy_login_and_tracking(self):
         http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(http.server_port)
         client=build_opener(HTTPCookieProcessor())
@@ -115,7 +169,11 @@ class HornoTests(unittest.TestCase):
                 with client.open(Request(base+path,data=json.dumps(a).encode(),headers={'Content-Type':'application/json'})) as response:return json.load(response)
             except HTTPError as e:e.close();raise
         try:
-            self.assertEqual(get('/api/state')['orders'],[])
+            self.assertEqual(get('/api/state')['orders'],[]);self.assertTrue(get('/api/state?since='+str(get('/api/state')['rev']))['unchanged'])
+            for path in ['/data/accesos.json','/server.py']:
+                with self.assertRaises(HTTPError) as ctx:client.open(Request(base+path,method='HEAD'))
+                self.assertEqual(ctx.exception.code,404);ctx.exception.close()
+            with client.open(Request(base+'/index.html',method='HEAD')) as r:self.assertIn("script-src 'self'",r.headers['Content-Security-Policy'])
             for path in ['/data/accesos.json','/data/elhorno.sqlite3','/server.py','/seed.json','/../server.py']:
                 with self.assertRaises(HTTPError) as ctx:get(path)
                 self.assertEqual(ctx.exception.code,404)

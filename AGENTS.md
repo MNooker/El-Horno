@@ -27,7 +27,7 @@
 - No declarar offline completo cuando solo se muestran datos en memoria.
 
 ## Skills disponibles
-Instaladas en /home/nooker/.codex/skills/<nombre>/SKILL.md:
+Instaladas en ~/.codex/skills/<nombre>/SKILL.md:
 - api-endpoint-fastapi: endpoints, schemas y permisos; detectar stack antes de usar.
 - sync-api-types: contratos que afecten web/móvil y generación desde OpenAPI.
 - shadcn-component: UI web; conservar HTML nativo mientras no exista React.

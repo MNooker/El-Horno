@@ -1,0 +1,10 @@
+# HTTPS automático con Caddy. Cambia el dominio y arranca El Horno con:
+#   HORNO_HOST=127.0.0.1 HORNO_SECURE=1 HORNO_TRUSTED_PROXY=1 python server.py
+tienda.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8000 {
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+	header Strict-Transport-Security "max-age=31536000"
+}

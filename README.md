@@ -17,7 +17,7 @@ FastAPI y Expo están documentados como destino de migración, todavía no imple
 ## Abrir
 
 - En esta PC: http://localhost:8000/
-- Desde teléfono/tablet/otra PC en la misma red Wi-Fi: http://192.168.100.10:8000/
+- Desde otro dispositivo en la misma red Wi-Fi: `http://<IP-de-tu-equipo>:8000/` (arranca con `HORNO_HOST=0.0.0.0` si hace falta).
 - Caja: `/pos.html`
 - Administración: `/admin.html`
 - Repartidor: `/repartidor.html`
@@ -26,9 +26,9 @@ La IP de la PC puede cambiar al reconectarse al router. La PC debe estar encendi
 
 ## Accesos
 
-Las claves generadas de los perfiles `admin`, `caja` y `repartidor` están en `data/accesos.json`, accesible únicamente desde el sistema de archivos de la PC. Ese archivo y la base de datos están bloqueados por el servidor web. Elegir el perfil correspondiente en el formulario de acceso. Administración puede abrir todos los módulos.
+Las claves generadas de los perfiles `admin`, `caja` y `repartidor1`…`repartidor5` (una por repartidor) están en `data/accesos.json`, accesible únicamente desde el sistema de archivos de la PC. Ese archivo y la base de datos están bloqueados por el servidor web. Elegir el perfil correspondiente en el formulario de acceso. Administración puede abrir todos los módulos.
 
-Las sesiones duran 12 horas y se invalidan cuando se reinicia el servidor. El perfil de reparto actual corresponde a Repartidor 1.
+Las sesiones duran 12 horas y se invalidan cuando se reinicia el servidor. Hay 5 repartidores; cada uno ve y mueve solo sus entregas. Si existía una clave única `repartidor`, pasa a `repartidor1` al arrancar.
 
 ## Servidor
 
@@ -41,7 +41,7 @@ systemctl --user stop el-horno.service
 journalctl --user -u el-horno.service -n 50
 ```
 
-El servicio se define en `/home/nooker/.config/systemd/user/el-horno.service`.
+El servicio se define en `~/.config/systemd/user/el-horno.service`.
 
 Para iniciarlo manualmente, detener primero el servicio para liberar el puerto, entrar a esta carpeta y ejecutar:
 
@@ -92,7 +92,7 @@ Los pagos en línea son simulados; no existe una integración bancaria ni una pa
 python check.py
 ```
 
-19 pruebas del servidor sobre datos temporales y 8 del cliente con red simulada, más sintaxis JS y JSON-LD. La verificación requiere Python y Node; no instala paquetes. Incluye pedidos, entrega, cancelaciones, permisos, dinero decimal, concurrencia, persistencia, privacidad y recuperación ante fallos de red. El detalle de la revisión actual está en el informe de avances. Las pruebas de navegador usan una base separada y no añaden ventas a la base principal.
+27 pruebas del servidor sobre datos temporales y 8 del cliente con red simulada, más sintaxis JS y JSON-LD. La verificación requiere Python y Node; no instala paquetes. Incluye pedidos, entrega, cancelaciones, permisos, dinero decimal, concurrencia, persistencia, privacidad y recuperación ante fallos de red. El detalle de la revisión actual está en el informe de avances. Las pruebas de navegador usan una base separada y no añaden ventas a la base principal.
 
 ## Revisión responsive y app de reparto
 
@@ -104,4 +104,21 @@ Rediseño editorial con Plus Jakarta Sans y Cormorant Garamond locales, tarjetas
 
 GSAP y ScrollTrigger presentan la landing; Lenis es el único motor de scroll suave y no se activa con puntero táctil o movimiento reducido. Diálogos nativos con transiciones cortas y respuesta inmediata al teclado. Sin Three.js.
 
-Validación de esta revisión: las cuatro rutas a 320, 390, 768 y 1440 px sin desbordamiento; detalle, bolsa y venta móvil de $38 con $100 recibidos y $62 de cambio; 14 pruebas del servidor. El navegador de pruebas dejó de responder durante la comprobación final de movimiento reducido y sin JavaScript; esa comprobación visual no se dio por completada. Los datos principales no se usaron para las operaciones de prueba.
+Validación de esta revisión: las cuatro rutas a 320, 390, 768 y 1440 px sin desbordamiento; detalle, bolsa y venta móvil de $38 con $100 recibidos y $62 de cambio; 27 pruebas del servidor. El navegador de pruebas dejó de responder durante la comprobación final de movimiento reducido y sin JavaScript; esa comprobación visual no se dio por completada. Los datos principales no se usaron para las operaciones de prueba.
+
+
+## Calidad y QA (opcional)
+
+- `python check.py`: pruebas del servidor, del cliente (Node) y sintaxis, siempre sobre una base temporal.
+- `python scripts/qa_visual.py` y `python scripts/qa_flows.py`: capturas, axe y flujos de punta a punta con Playwright (no es dependencia del proyecto).
+- Scripts de página en `assets/pages/`; capa final de estilos en `ux.css`.
+- `HORNO_SECURE=1` activa cookies `Secure` y HSTS detrás de HTTPS.
+- Límites: 3 pedidos activos por teléfono, 60 piezas por pedido web, caducidad de pedidos sin atender a los 30 min.
+- Respaldos: `python backup.py` (conserva 14, ver `HORNO_BACKUP_KEEP`).
+
+## HTTPS y proxy inverso
+
+Ejemplos listos en `deploy/` (`Caddyfile`, `nginx.conf`, `el-horno.service`). Detrás de un proxy, arranca con
+`HORNO_HOST=127.0.0.1 HORNO_SECURE=1 HORNO_TRUSTED_PROXY=1`: así solo el proxy local es alcanzable, las cookies son `Secure`
+y los límites de intentos usan la IP real del cliente (`X-Forwarded-For`, solo si la petición viene de 127.0.0.1).
+Cambia `tienda.example.com` por tu dominio; no se probó contra un dominio real.
