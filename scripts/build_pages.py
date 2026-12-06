@@ -1,10 +1,12 @@
 """Construye demo pública sin datos locales, sesiones ni API privada."""
+import json
+import shutil
 from pathlib import Path
-import json, shutil
+
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'docs'
 OUT.mkdir(exist_ok=True)
-for name in ['index.html','pos.html','admin.html','repartidor.html','app.css','premium.css','motion.js']:
+for name in ['index.html','pos.html','admin.html','repartidor.html','app.css','premium.css','ux.css','motion.js']:
  shutil.copy2(ROOT/name,OUT/name)
 shutil.copytree(ROOT/'assets',OUT/'assets',dirs_exist_ok=True)
 seed=json.loads((ROOT/'seed.json').read_text())
@@ -14,7 +16,7 @@ source=(ROOT/'store.js').read_text()
 a=source.index('async function request(');b=source.index('\nconst DB=',a)
 source=source[:a]+'''const demoState=DEMO_SEED;
 async function request(path,body){
- if(path==='state'){const page=location.pathname.split('/').pop();return structuredClone({...demoState,role:page==='repartidor.html'?'repartidor':page==='pos.html'?'caja':'admin'})}
+ if(path.startsWith('state')){const page=location.pathname.split('/').pop();return structuredClone({...demoState,me:'Repartidor 1',role:page==='repartidor.html'?'repartidor':page==='pos.html'?'caja':'admin'})}
  if(path==='logout'){return {ok:true}}
  throw new ApiError('demo','Vista de demostración: no se guardan pedidos, cambios ni cobros.');
 }

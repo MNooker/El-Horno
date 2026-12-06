@@ -2,10 +2,10 @@
 """Verificación sin paquetes externos ni acceso a la base activa."""
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
@@ -16,7 +16,9 @@ def main() -> None:
         subprocess.run(['python', '-m', 'unittest', 'test_server', '-v'],
                        cwd=ROOT, env=env, check=True)
         subprocess.run(['node', '--test', 'test_store.cjs'], cwd=ROOT, check=True)
-        for script in ['store.js', 'motion.js']:
+        scripts = ['store.js', 'motion.js', 'assets/admin/inventario.js',
+                   *sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'assets/pages').glob('*.js'))]
+        for script in scripts:
             subprocess.run(['node', '--check', script], cwd=ROOT, check=True)
         for page in ROOT.glob('*.html'):
             for index, (attrs, source) in enumerate(re.findall(

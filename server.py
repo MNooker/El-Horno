@@ -1,237 +1,784 @@
 #!/usr/bin/env python3
 """El Horno: servidor local, API y SQLite; solo biblioteca estándar de Python."""
-import argparse, copy, hashlib, hmac, json, os, secrets, sqlite3, threading, time
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import traceback
+from decimal import Decimal
+from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from http.cookies import SimpleCookie
-from urllib.parse import urlparse
-from decimal import Decimal
+from typing import Any, NotRequired, TypedDict, TypeVar
+from urllib.parse import parse_qs, unquote, urlparse
 
-os.environ['TZ']='America/Chihuahua'
-if hasattr(time,'tzset'):time.tzset()
+os.environ["TZ"] = "America/Chihuahua"
+if hasattr(time, "tzset"):
+    time.tzset()
 
 ROOT = Path(__file__).resolve().parent
-DATA = Path(os.environ.get('HORNO_DATA_DIR',str(ROOT / 'data')))
-DATA.mkdir(exist_ok=True)
+DATA = Path(os.environ.get("HORNO_DATA_DIR", str(ROOT / "data")))
+DATA.mkdir(parents=True, exist_ok=True)
 os.chmod(DATA, 0o700)
-DB = DATA / 'elhorno.sqlite3'
-KEYS = DATA / 'accesos.json'
-if not KEYS.exists():
-    KEYS.write_text(json.dumps({r:secrets.token_urlsafe(12) for r in ['admin','caja','repartidor']}, indent=2))
-    KEYS.chmod(0o600)
-CREDENTIALS = json.loads(KEYS.read_text())
-SESSIONS = {}
-LOCK = threading.RLock()
-ATTEMPTS = {}
+DB = DATA / "elhorno.sqlite3"
+KEYS = DATA / "accesos.json"
+ROLES = ("admin", "caja", "repartidor")
+DRIVERS = tuple(f"Repartidor {i}" for i in range(1, 6))
+# Un perfil por persona: cada repartidor tiene su propia clave y solo ve/mueve sus entregas.
+PROFILES: dict[str, tuple[str, str | None]] = {
+    "admin": ("admin", None),
+    "caja": ("caja", None),
+    **{f"repartidor{i}": ("repartidor", d) for i, d in enumerate(DRIVERS, 1)},
+}
 
-class Invalid(Exception): pass
 
+def load_credentials() -> dict[str, str]:
+    stored: dict[str, str] = json.loads(KEYS.read_text()) if KEYS.exists() else {}
+    if "repartidor" in stored:  # migración: la clave única anterior pasa a Repartidor 1
+        stored.setdefault("repartidor1", stored.pop("repartidor"))
+    missing = [p for p in PROFILES if p not in stored]
+    for profile in missing:
+        stored[profile] = secrets.token_urlsafe(12)
+    if missing or not KEYS.exists():
+        KEYS.write_text(json.dumps(stored, indent=2))
+        KEYS.chmod(0o600)
+    return {p: stored[p] for p in PROFILES}
+
+
+CREDENTIALS: dict[str, str] = load_credentials()
+
+CATEGORIES = ("Bollería", "Pan dulce", "Pan de mesa", "Pasteles", "Bebidas", "Paquetes")
+ACTIVE = ("new", "prep", "ready", "route")
+MAX_ACTIVE_PER_PHONE = 3  # pedidos en curso por teléfono
+MAX_ONLINE_PIECES = 60  # piezas por pedido web
+EXPIRE_AFTER_MS = 30 * 60 * 1000  # un pedido "new" se anula 30 min tras su horario
+SESSION_SECONDS = 12 * 3600
+
+LOCK = threading.RLock()  # serializa lecturas y escrituras de SQLite
+
+
+class Product(TypedDict):
+    id: str
+    n: str
+    c: str
+    p: float
+    s: int
+    l: int  # noqa: E741 (nombre heredado del contrato JSON)
+    e: str
+    d: str
+    i: str
+    a: str
+    w: str
+
+
+class Site(TypedDict):
+    hero: str
+    sub: str
+    promo: str
+    addr: str
+    phone: str
+    wa: str
+    ig: str
+    open: int
+    close: int
+    fee: float
+    freeFrom: float
+    driverPay: float
+
+
+class Order(TypedDict):
+    id: str
+    type: str
+    status: str
+    name: str
+    phone: str
+    addr: str
+    slot: str
+    pay: str
+    note: str
+    items: list[dict[str, Any]]
+    sub: float
+    fee: float
+    total: float
+    at: int
+    requestId: NotRequired[str]
+    scheduledAt: NotRequired[float]
+    paid: NotRequired[bool]
+    paymentStatus: NotRequired[str]
+    completedAt: NotRequired[int]
+    driver: NotRequired[str]
+    driverPay: NotRequired[float]
+    picked: NotRequired[bool]
+    demo: NotRequired[bool]
+    expired: NotRequired[bool]
+    cancelReason: NotRequired[str]
+    log: NotRequired[list[dict[str, Any]]]
+
+
+class State(TypedDict):
+    seq: int
+    rev: int
+    site: Site
+    products: list[Product]
+    orders: list[Order]
+
+
+class Invalid(Exception):
+    """Dato o permiso inválido; su mensaje es seguro de mostrar al cliente."""
+
+
+class TooMany(Invalid):
+    """Límite de intentos superado (HTTP 429)."""
+
+
+# --------------------------------------------------------------------------- #
+# Límite de intentos y sesiones (compartidos entre hilos, siempre bajo lock)
+# --------------------------------------------------------------------------- #
+_HITS: dict[str, list[float]] = {}
+SESSIONS: dict[str, dict[str, Any]] = {}
+_GUARD = threading.Lock()
+
+
+def check_limit(key: str, limit: int, window: int) -> None:
+    """Lanza TooMany si `key` ya acumuló `limit` golpes en los últimos `window` s."""
+    now = time.time()
+    with _GUARD:
+        hits = [t for t in _HITS.get(key, ()) if t > now - window]
+        _HITS[key] = hits
+        if len(hits) >= limit:
+            raise TooMany("Demasiados intentos. Espera unos minutos e inténtalo de nuevo.")
+
+
+def strike(*keys: str) -> None:
+    now = time.time()
+    with _GUARD:
+        for key in keys:
+            _HITS.setdefault(key, []).append(now)
+        if len(_HITS) > 2000:  # purga claves sin actividad reciente
+            for stale in [k for k, v in _HITS.items() if not v or v[-1] < now - 3600]:
+                del _HITS[stale]
+
+
+def forgive(key: str) -> None:
+    with _GUARD:
+        _HITS.pop(key, None)
+
+
+def open_session(profile: str) -> str:
+    token, now = secrets.token_urlsafe(32), time.time()
+    with _GUARD:
+        for old in [t for t, s in SESSIONS.items() if s["expires"] <= now]:
+            del SESSIONS[old]
+        role, driver = PROFILES[profile]
+        SESSIONS[token] = {"role": role, "driver": driver, "expires": now + SESSION_SECONDS}
+    return token
+
+
+def session_who(token: str | None) -> tuple[str | None, str | None]:
+    with _GUARD:
+        session = SESSIONS.get(token or "")
+        if session and session["expires"] > time.time():
+            return session["role"], session["driver"]
+    return None, None
+
+
+def session_role(token: str | None) -> str | None:
+    return session_who(token)[0]
+
+
+def close_session(token: str | None) -> None:
+    with _GUARD:
+        SESSIONS.pop(token or "", None)
+
+
+# --------------------------------------------------------------------------- #
+# Base de datos
+# --------------------------------------------------------------------------- #
 class ClosingConnection(sqlite3.Connection):
-    def __exit__(self,*args):
-        try:return super().__exit__(*args)
-        finally:self.close()
+    def __exit__(self, *args: Any) -> Any:
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
 
-def connect():
+
+def connect() -> sqlite3.Connection:
     db = sqlite3.connect(DB, timeout=15, factory=ClosingConnection)
-    db.execute('PRAGMA foreign_keys=ON')
+    db.execute("PRAGMA foreign_keys=ON")
     return db
 
-def initialize():
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS products (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, rev INTEGER NOT NULL);
+"""
+
+
+def initialize() -> None:
     with connect() as db:
-        db.execute('PRAGMA journal_mode=WAL')
-        db.executescript('CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS products (id TEXT PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, rev INTEGER NOT NULL);')
-        if not db.execute('SELECT 1 FROM meta').fetchone():
-            seed=json.loads((ROOT/'seed.json').read_text())
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript(SCHEMA)
+        if not db.execute("SELECT 1 FROM meta").fetchone():
+            seed = json.loads((ROOT / "seed.json").read_text())
             # Los pedidos de ejemplo se identifican claramente y reservan sus piezas.
-            for o in seed['orders']:
-                o['demo']=True
-                for item in o['items']:
-                    next(p for p in seed['products'] if p['id']==item['id'])['s']-=item['q']
-            db.execute('INSERT INTO meta VALUES(1,?,0)', (seed['seq'],))
-            db.execute('INSERT INTO settings VALUES(1,?)', (json.dumps(seed['site']),))
-            db.executemany('INSERT INTO products VALUES(?,?)',[(p['id'],json.dumps(p)) for p in seed['products']])
-            db.executemany('INSERT INTO orders VALUES(?,?)',[(o['id'],json.dumps(o)) for o in seed['orders']])
+            for o in seed["orders"]:
+                o["demo"] = True
+                for item in o["items"]:
+                    next(p for p in seed["products"] if p["id"] == item["id"])["s"] -= item["q"]
+            db.execute("INSERT INTO meta VALUES(1,?,0)", (seed["seq"],))
+            db.execute("INSERT INTO settings VALUES(1,?)", (json.dumps(seed["site"]),))
+            db.executemany(
+                "INSERT INTO products VALUES(?,?)",
+                [(p["id"], json.dumps(p)) for p in seed["products"]],
+            )
+            db.executemany(
+                "INSERT INTO orders VALUES(?,?)",
+                [(o["id"], json.dumps(o)) for o in seed["orders"]],
+            )
     DB.chmod(0o600)
 
-def read(db):
-    seq,rev=db.execute('SELECT seq,rev FROM meta WHERE id=1').fetchone()
-    return dict(seq=seq,rev=rev,site=json.loads(db.execute('SELECT payload FROM settings').fetchone()[0]),products=[json.loads(x[0]) for x in db.execute('SELECT payload FROM products')],orders=sorted([json.loads(x[0]) for x in db.execute('SELECT payload FROM orders')],key=lambda o:o['at'],reverse=True))
 
-def write(db,s):
-    db.execute('UPDATE meta SET seq=?,rev=rev+1 WHERE id=1',(s['seq'],))
-    db.execute('UPDATE settings SET payload=? WHERE id=1',(json.dumps(s['site']),))
-    for table in ['products','orders']:
-        db.executemany(f'INSERT INTO {table} VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',[(x['id'],json.dumps(x,ensure_ascii=False)) for x in s[table]])
+def read(db: sqlite3.Connection) -> State:
+    seq, rev = db.execute("SELECT seq,rev FROM meta WHERE id=1").fetchone()
+    orders = [json.loads(x[0]) for x in db.execute("SELECT payload FROM orders")]
+    return State(
+        seq=seq,
+        rev=rev,
+        site=json.loads(db.execute("SELECT payload FROM settings").fetchone()[0]),
+        products=[json.loads(x[0]) for x in db.execute("SELECT payload FROM products")],
+        orders=sorted(orders, key=lambda o: o["at"], reverse=True),
+    )
 
-def require(condition,message):
-    if not condition: raise Invalid(message)
-def integer(v,lo=0,hi=100000):
-    require(isinstance(v,int) and not isinstance(v,bool) and lo<=v<=hi,'Cantidad inválida.')
-    return v
-def money(v):
-    require(isinstance(v,(int,float)) and not isinstance(v,bool),'Importe inválido.')
+
+def write(db: sqlite3.Connection, s: State) -> None:
+    db.execute("UPDATE meta SET seq=?,rev=rev+1 WHERE id=1", (s["seq"],))
+    db.execute("UPDATE settings SET payload=? WHERE id=1", (json.dumps(s["site"]),))
+    for table in ("products", "orders"):
+        db.executemany(
+            f"INSERT INTO {table} VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+            [(x["id"], json.dumps(x, ensure_ascii=False)) for x in s[table]],  # type: ignore[literal-required]
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Validación
+# --------------------------------------------------------------------------- #
+def require(condition: object, message: str) -> None:
+    if not condition:
+        raise Invalid(message)
+
+
+def integer(v: object, lo: int = 0, hi: int = 100000) -> int:
+    require(isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi, "Cantidad inválida.")
+    return v  # type: ignore[return-value]
+
+
+def money(v: object) -> Decimal:
+    require(isinstance(v, (int, float)) and not isinstance(v, bool), "Importe inválido.")
     amount = Decimal(str(v))
-    require(amount.is_finite() and 0 <= amount <= 100000,'Importe inválido.')
-    require(amount == amount.quantize(Decimal('0.01')),'Importe inválido.')
+    require(amount.is_finite() and 0 <= amount <= 100000, "Importe inválido.")
+    require(amount == amount.quantize(Decimal("0.01")), "Importe inválido.")
     return amount
+
 
 def json_money(amount: Decimal) -> float:
     """Conservar números JSON heredados; convertir solo al guardar/responder."""
     return float(amount)
-def text(v,n=250): return str(v or '').strip()[:n]
-def find(xs,id):
-    x=next((x for x in xs if x['id']==id),None)
-    require(x is not None,'Registro no encontrado.')
+
+
+def text(v: object, n: int = 250) -> str:
+    return str(v or "").strip()[:n]
+
+
+def digits(v: object) -> str:
+    return "".join(c for c in str(v or "") if c.isdigit())
+
+
+T = TypeVar("T", bound=dict)
+
+
+def find(xs: list[T], id: object) -> T:
+    x = next((x for x in xs if x["id"] == id), None)
+    require(x is not None, "Registro no encontrado.")
     return x
 
-def action(s,a,role):
-    op=a.get('action')
-    require(op=='place' or role in ['admin','caja','repartidor'],'Inicia sesión para continuar.')
-    if op=='place':
-        o=a.get('order',{});require(isinstance(o,dict),'Pedido inválido.')
-        typ=o.get('type');require(typ in ['pos','pickup','delivery'],'Tipo de pedido inválido.')
-        require(typ!='pos' or role in ['admin','caja'],'Acceso de caja requerido.')
-        token=text(o.get('requestId'),80)
-        if token:
-            previous=next((x for x in s['orders'] if x.get('requestId')==token),None)
-            if previous:return {'id':previous['id'],'total':previous['total']}
-        cart=o.get('cart');require(isinstance(cart,dict) and 0<len(cart)<=100,'Agrega productos a tu pedido.')
-        items=[]
-        for pid,qty in cart.items():
-            p=find(s['products'],pid)
-            if isinstance(o.get('expectedPrices'),dict):require(o['expectedPrices'].get(pid)==p['p'],'Cambió el precio de '+p['n']+'. Revisa tu pedido.')
-            integer(qty,1,10000);require(p['s']>=qty,'No hay suficientes piezas de '+p['n'])
-            require(typ!='pos' or not p['l'],'Este producto requiere un pedido anticipado desde la web.')
-            items.append(dict(id=pid,n=p['n'],p=p['p'],q=qty))
-        sub=sum((money(x['p'])*x['q'] for x in items),Decimal('0.00'))
-        fee=money(s['site']['fee']) if typ=='delivery' and sub<money(s['site']['freeFrom']) else Decimal('0.00')
-        total=sub+fee;pay=o.get('pay');require(pay in ['cash','card','online'],'Medio de pago inválido.')
-        require(typ=='pos' or pay in ['cash','online'],'Medio de pago inválido.')
-        name=text(o.get('name'),60);phone=''.join(x for x in str(o.get('phone','')) if x.isdigit());addr=text(o.get('addr'),150)
-        if typ!='pos':
-            require(len(name)>=2,'Escribe el nombre del cliente.');require(len(phone)==10,'Escribe un teléfono de 10 dígitos.')
-            require(typ!='delivery' or len(addr)>=8,'Escribe una dirección completa.')
-            delivery_at=o.get('scheduledAt');require(isinstance(delivery_at,(int,float)) and delivery_at==delivery_at,'Selecciona un horario válido.')
-            lead=max(find(s['products'],x['id'])['l'] for x in items)
-            require(delivery_at>=time.time()*1000+max(lead*3600000,40*60000),'El horario no cumple la anticipación del pedido.')
-            require(delivery_at<time.time()*1000+5*86400000,'Elige un horario de los próximos cuatro días.')
-            tm=time.localtime(delivery_at/1000)
-            require(s['site']['open']<=tm.tm_hour<s['site']['close'] and tm.tm_min in [0,30],'El horario está fuera de atención.')
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+# --------------------------------------------------------------------------- #
+# Reglas de negocio
+# --------------------------------------------------------------------------- #
+def audit(o: Order, role: str | None, op: str) -> None:
+    """Registro de quién hizo qué en cada cambio de un pedido."""
+    o.setdefault("log", []).append({"at": now_ms(), "by": role or "cliente", "op": op})
+
+
+def restock(s: State, o: Order) -> None:
+    for x in o["items"]:
+        find(s["products"], x["id"])["s"] += x["q"]
+
+
+def expire_stale(s: State) -> None:
+    """Anula pedidos web sin atender 30 min después de su horario y devuelve las piezas."""
+    limit = now_ms() - EXPIRE_AFTER_MS
+    for o in s["orders"]:
+        if o["status"] == "new" and o["type"] != "pos" and not o.get("demo"):
+            if (o.get("scheduledAt") or o["at"]) < limit:
+                restock(s, o)
+                o["status"], o["expired"] = "cancel", True
+                audit(o, "sistema", "expire")
+
+
+def place_order(s: State, a: dict[str, Any], role: str | None) -> dict[str, Any]:
+    o = a.get("order", {})
+    require(isinstance(o, dict), "Pedido inválido.")
+    typ = o.get("type")
+    require(typ in ("pos", "pickup", "delivery"), "Tipo de pedido inválido.")
+    require(typ != "pos" or role in ("admin", "caja"), "Acceso de caja requerido.")
+    token = text(o.get("requestId"), 80)
+    if token:
+        previous = next((x for x in s["orders"] if x.get("requestId") == token), None)
+        if previous:
+            return {"id": previous["id"], "total": previous["total"]}
+    cart = o.get("cart")
+    require(isinstance(cart, dict) and 0 < len(cart) <= 100, "Agrega productos a tu pedido.")
+    expected = o.get("expectedPrices")
+    require(typ == "pos" or isinstance(expected, dict), "Actualiza la pantalla para ver los precios vigentes.")
+    items: list[dict[str, Any]] = []
+    for pid, qty in cart.items():
+        p = find(s["products"], pid)
+        if isinstance(expected, dict):
+            require(expected.get(pid) == p["p"], "Cambió el precio de " + p["n"] + ". Revisa tu pedido.")
+        integer(qty, 1, 10000)
+        require(p["s"] >= qty, "No hay suficientes piezas de " + p["n"])
+        require(typ != "pos" or not p["l"], "Este producto requiere un pedido anticipado desde la web.")
+        items.append(dict(id=pid, n=p["n"], p=p["p"], q=qty))
+    require(
+        typ == "pos" or sum(x["q"] for x in items) <= MAX_ONLINE_PIECES,
+        f"Un pedido web admite hasta {MAX_ONLINE_PIECES} piezas. Para más, llámanos.",
+    )
+    sub = sum((money(x["p"]) * x["q"] for x in items), Decimal("0.00"))
+    site = s["site"]
+    fee = money(site["fee"]) if typ == "delivery" and sub < money(site["freeFrom"]) else Decimal("0.00")
+    total = sub + fee
+    pay = o.get("pay")
+    require(pay in ("cash", "card", "online"), "Medio de pago inválido.")
+    require(typ == "pos" or pay in ("cash", "online"), "Medio de pago inválido.")
+    name, phone, addr = text(o.get("name"), 60), digits(o.get("phone")), text(o.get("addr"), 150)
+    if typ != "pos":
+        require(len(name) >= 2, "Escribe el nombre del cliente.")
+        require(len(phone) == 10, "Escribe un teléfono de 10 dígitos.")
+        require(typ != "delivery" or len(addr) >= 8, "Escribe una dirección completa.")
+        busy = sum(1 for x in s["orders"] if x["phone"] == phone and x["status"] in ACTIVE and not x.get("demo"))
+        require(busy < MAX_ACTIVE_PER_PHONE, "Ya tienes pedidos en curso con este teléfono. Espera a que se completen.")
+        at = o.get("scheduledAt")
+        require(isinstance(at, (int, float)) and at == at, "Selecciona un horario válido.")
+        lead = max(find(s["products"], x["id"])["l"] for x in items)
+        require(
+            at >= time.time() * 1000 + max(lead * 3600000, 40 * 60000),
+            "El horario no cumple la anticipación del pedido.",
+        )
+        require(at < time.time() * 1000 + 5 * 86400000, "Elige un horario de los próximos cuatro días.")
+        tm = time.localtime(at / 1000)
+        require(
+            site["open"] <= tm.tm_hour < site["close"] and tm.tm_min in (0, 30), "El horario está fuera de atención."
+        )
+    elif pay == "cash":
+        require(money(o.get("received", 0)) >= total, "El efectivo no cubre el total.")
+    s["seq"] += 1
+    oid, now = f"EH-{s['seq']}", now_ms()
+    order: Order = dict(  # type: ignore[assignment]
+        requestId=token,
+        id=oid,
+        type=typ,
+        status="done" if typ == "pos" else "new",
+        name=name or "Mostrador",
+        phone=phone,
+        addr=addr,
+        slot=text(o.get("slot"), 100),
+        scheduledAt=o.get("scheduledAt"),
+        pay=pay,
+        note=text(o.get("note"), 200),
+        items=items,
+        sub=json_money(sub),
+        fee=json_money(fee),
+        total=json_money(total),
+        at=now,
+        paid=typ == "pos",
+        paymentStatus="simulado" if pay == "online" else "pagado" if typ == "pos" else "pendiente",
+    )
+    if typ == "pos":
+        order["completedAt"] = now
+    audit(order, role, "place")
+    for x in items:
+        find(s["products"], x["id"])["s"] -= x["q"]
+    s["orders"].insert(0, order)
+    return {"id": oid, "total": order["total"]}
+
+
+def order_action(s: State, a: dict[str, Any], role: str, op: str, driver: str | None = None) -> dict[str, Any]:
+    o = find(s["orders"], a.get("id"))
+    if "expectedStatus" in a:
+        require(a["expectedStatus"] == o["status"], "El pedido ya cambió de estado. Actualiza la pantalla.")
+    if op in ("progress", "cancel", "assign"):
+        require(role in ("admin", "caja"), "Acceso de caja requerido.")
+    else:
+        require(role in ("admin", "repartidor"), "Acceso de repartidor requerido.")
+        if role == "repartidor" and op in ("pickup", "deliver"):
+            require(o.get("driver") == driver, "Esta entrega es de otro repartidor.")
+    if op == "progress":
+        following = {"new": "prep", "prep": "ready"}
+        if o["status"] == "ready" and o["type"] == "pickup":
+            require(a.get("confirmPayment") is True, "Confirma el cobro antes de entregar.")
+            o["status"], o["paid"], o["completedAt"] = "done", True, now_ms()
         else:
-            if pay=='cash':require(money(o.get('received',0))>=total,'El efectivo no cubre el total.')
-        s['seq']+=1;oid='EH-'+str(s['seq']);now=int(time.time()*1000)
-        order=dict(requestId=token,id=oid,type=typ,status='done' if typ=='pos' else 'new',name=name or 'Mostrador',phone=phone,addr=addr,slot=text(o.get('slot'),100),scheduledAt=o.get('scheduledAt'),pay=pay,note=text(o.get('note'),200),items=items,sub=json_money(sub),fee=json_money(fee),total=json_money(total),at=now,paid=typ=='pos',paymentStatus='simulado' if pay=='online' else 'pagado' if typ=='pos' else 'pendiente')
-        if typ=='pos':order['completedAt']=now
-        for x in items:find(s['products'],x['id'])['s']-=x['q']
-        s['orders'].insert(0,order)
-        return {'id':oid,'total':order['total']}
-    if op in ['progress','cancel','assign','accept','pickup','deliver']:
-        o=find(s['orders'],a.get('id'))
-        if 'expectedStatus' in a:require(a['expectedStatus']==o['status'],'El pedido ya cambió de estado. Actualiza la pantalla.')
-        if op in ['progress','cancel','assign']:require(role in ['admin','caja'],'Acceso de caja requerido.')
-        else:require(role in ['admin','repartidor'],'Acceso de repartidor requerido.')
-        if op=='progress':
-            nxt={'new':'prep','prep':'ready'}
-            if o['status']=='ready' and o['type']=='pickup':
-                require(a.get('confirmPayment') is True,'Confirma el cobro antes de entregar.')
-                o['status']='done';o['paid']=True;o['completedAt']=int(time.time()*1000)
-            else:require(o['status'] in nxt,'El pedido ya cambió de estado.');o['status']=nxt[o['status']]
-        elif op=='cancel':
-            require(role=='admin','Acceso de administrador requerido para anular.')
-            require(o['status'] in ['new','prep','ready'],'Este pedido ya no se puede cancelar.')
-            for x in o['items']:find(s['products'],x['id'])['s']+=x['q']
-            o['status']='cancel'
-        elif op in ['assign','accept']:
-            require(o['type']=='delivery' and o['status']=='ready' and not o.get('driver'),'Este pedido ya fue asignado.')
-            require(not any(x.get('driver')=='Repartidor 1' and x['status']=='route' for x in s['orders']),'El repartidor ya tiene una entrega en curso.')
-            o['driver']='Repartidor 1';o['status']='route';o['driverPay']=s['site']['driverPay']
-        elif op=='pickup':
-            require(o['status']=='route' and not o.get('picked'),'El pedido ya cambió de estado.');o['picked']=True
-        elif op=='deliver':
-            require(o['status']=='route' and o.get('picked'),'Recoge primero el pedido en tienda.')
-            require(a.get('confirmPayment') is True,'Confirma el cobro antes de entregar.')
-            o['status']='done';o['paid']=True;o['completedAt']=int(time.time()*1000)
-        return {'id':o['id']}
-    require(role=='admin','Acceso de administrador requerido.')
-    if op=='stock':
-        p=find(s['products'],a.get('id'));integer(a.get('delta'),-10000,10000);require(p['s']+a['delta']>=0,'La existencia no puede ser negativa.');p['s']+=a['delta']
-    elif op=='price':
-        p=find(s['products'],a.get('id'));v=money(a.get('value'));require(v>0,'El precio debe ser mayor a cero.');p['p']=json_money(v)
-    elif op=='product':
-        p=a.get('product',{});require(isinstance(p,dict),'Producto inválido.');require(len(text(p.get('n'),100))>=2,'Escribe el nombre del producto.');money(p.get('p'));require(p['p']>0,'El precio debe ser mayor a cero.');integer(p.get('s'));integer(p.get('l',0),0,72)
-        require(p.get('c') in ['Bollería','Pan dulce','Pan de mesa','Pasteles','Bebidas','Paquetes'],'Categoría inválida.')
-        p={k:text(p.get(k),250) for k in ['n','c','e','d','i','a','w']}|{k:a['product'].get(k,0) for k in ['p','s','l']}|{'id':'p'+secrets.token_hex(6)};s['products'].append(p)
-    elif op=='site':
-        k=a.get('key');v=a.get('value');require(k in s['site'],'Campo inválido.')
-        if k in ['fee','freeFrom','driverPay']:money(v)
-        elif k in ['open','close']:
-            integer(v,0,23);new=s['site']|{k:v};require(new['open']<new['close'],'La apertura debe ser anterior al cierre.')
-        else:v=text(v,250);require(bool(v),'El campo no puede estar vacío.')
-        s['site'][k]=v
-    else:raise Invalid('Acción desconocida.')
-    return {'ok':True}
+            require(o["status"] in following, "El pedido ya cambió de estado.")
+            o["status"] = following[o["status"]]
+    elif op == "cancel":
+        require(role == "admin", "Acceso de administrador requerido para anular.")
+        require(o["status"] in ("new", "prep", "ready"), "Este pedido ya no se puede cancelar.")
+        restock(s, o)
+        o["status"] = "cancel"
+        o["cancelReason"] = text(a.get("reason"), 200)
+    elif op in ("assign", "accept"):
+        who = driver if role == "repartidor" else a.get("driver", DRIVERS[0])
+        require(who in DRIVERS, "Repartidor no válido.")
+        require(
+            o["type"] == "delivery" and o["status"] == "ready" and not o.get("driver"), "Este pedido ya fue asignado."
+        )
+        require(
+            not any(x.get("driver") == who and x["status"] == "route" for x in s["orders"]),
+            "El repartidor ya tiene una entrega en curso.",
+        )
+        o["driver"], o["status"], o["driverPay"] = who, "route", s["site"]["driverPay"]
+    elif op == "pickup":
+        require(o["status"] == "route" and not o.get("picked"), "El pedido ya cambió de estado.")
+        o["picked"] = True
+    else:  # deliver
+        require(o["status"] == "route" and o.get("picked"), "Recoge primero el pedido en tienda.")
+        require(a.get("confirmPayment") is True, "Confirma el cobro antes de entregar.")
+        o["status"], o["paid"], o["completedAt"] = "done", True, now_ms()
+    audit(o, role, op)
+    return {"id": o["id"]}
+
+
+def admin_action(s: State, a: dict[str, Any], op: str) -> dict[str, Any]:
+    if op == "stock":
+        p = find(s["products"], a.get("id"))
+        delta = integer(a.get("delta"), -10000, 10000)
+        require(p["s"] + delta >= 0, "La existencia no puede ser negativa.")
+        p["s"] += delta
+    elif op == "price":
+        p = find(s["products"], a.get("id"))
+        v = money(a.get("value"))
+        require(v > 0, "El precio debe ser mayor a cero.")
+        p["p"] = json_money(v)
+    elif op == "product":
+        raw = a.get("product", {})
+        require(isinstance(raw, dict), "Producto inválido.")
+        require(len(text(raw.get("n"), 100)) >= 2, "Escribe el nombre del producto.")
+        price = money(raw.get("p"))
+        require(price > 0, "El precio debe ser mayor a cero.")
+        stock, lead = integer(raw.get("s")), integer(raw.get("l", 0), 0, 72)
+        require(raw.get("c") in CATEGORIES, "Categoría inválida.")
+        product: dict[str, Any] = {k: text(raw.get(k)) for k in ("n", "c", "e", "d", "i", "a", "w")}
+        product |= {"p": json_money(price), "s": stock, "l": lead, "id": "p" + secrets.token_hex(6)}
+        s["products"].append(product)  # type: ignore[arg-type]
+    elif op == "site":
+        k, v = a.get("key"), a.get("value")
+        require(k in s["site"], "Campo inválido.")
+        if k in ("fee", "freeFrom", "driverPay"):
+            money(v)
+        elif k in ("open", "close"):
+            integer(v, 0, 23)
+            new = s["site"] | {k: v}
+            require(new["open"] < new["close"], "La apertura debe ser anterior al cierre.")
+        else:
+            v = text(v)
+            require(bool(v), "El campo no puede estar vacío.")
+        s["site"][k] = v  # type: ignore[literal-required]
+    else:
+        raise Invalid("Acción desconocida.")
+    return {"ok": True}
+
+
+def action(s: State, a: dict[str, Any], role: str | None, driver: str | None = None) -> dict[str, Any]:
+    op = a.get("action")
+    require(op == "place" or role in ROLES, "Inicia sesión para continuar.")
+    if role == "repartidor":
+        driver = driver or DRIVERS[0]
+    expire_stale(s)
+    if op == "place":
+        return place_order(s, a, role)
+    if op in ("progress", "cancel", "assign", "accept", "pickup", "deliver"):
+        return order_action(s, a, role, op, driver)  # type: ignore[arg-type]
+    require(role == "admin", "Acceso de administrador requerido.")
+    return admin_action(s, a, op)  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------- #
+# Vistas por rol: cada perfil recibe solo lo que necesita para su trabajo
+# --------------------------------------------------------------------------- #
+def approx_address(addr: str) -> str:
+    """Calle o colonia sin número ni referencias: suficiente para decidir si aceptar."""
+    return re.split(r"[,#]|\s\d", addr)[0].strip()
+
+
+def courier_view(orders: list[Order], me: str) -> tuple[list[dict[str, Any]], int]:
+    visible: list[dict[str, Any]] = []
+    waiting = 0
+    for o in orders:
+        if o["type"] != "delivery":
+            continue
+        if o.get("driver") == me:
+            own = dict(o)
+            if o["status"] == "done":
+                own.pop("phone", None)
+                own.pop("note", None)
+            visible.append(own)
+        elif o["status"] == "ready" and not o.get("driver"):
+            offer = {k: o[k] for k in ("id", "type", "status", "slot", "pay", "total", "at", "items", "demo") if k in o}
+            offer |= {"addr": approx_address(o["addr"]), "approx": True}
+            visible.append(offer)
+        elif o["status"] in ("new", "prep"):
+            waiting += 1
+    return visible, waiting
+
+
+def view_for(s: State, role: str | None, driver: str | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"rev": s["rev"], "role": role, "site": s["site"], "products": s["products"]}
+    if role == "admin":
+        out |= {"seq": s["seq"], "orders": s["orders"]}
+    elif role == "caja":
+        out["orders"] = [o for o in s["orders"] if o["type"] == "pos"]
+    elif role == "repartidor":
+        me = driver or DRIVERS[0]
+        out["orders"], out["waiting"] = courier_view(s["orders"], me)
+        out["me"] = me
+    else:
+        out["orders"] = []
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# HTTP
+# --------------------------------------------------------------------------- #
+PAGES = frozenset(
+    {
+        "/",
+        "/index.html",
+        "/pos.html",
+        "/admin.html",
+        "/repartidor.html",
+        "/app.css",
+        "/premium.css",
+        "/ux.css",
+        "/motion.js",
+        "/store.js",
+    }
+)
+ASSETS = (ROOT / "assets").resolve()
+STAFF_PAGES = frozenset({"/pos.html", "/admin.html", "/repartidor.html"})
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
+
+
+def static_ok(raw_path: str) -> bool:
+    """Lista blanca sobre la ruta ya decodificada, igual que la que usará translate_path."""
+    path = unquote(raw_path)
+    if "\x00" in path or "\\" in path:
+        return False
+    if path in PAGES:
+        return True
+    if not path.startswith("/assets/"):
+        return False
+    target = (ROOT / path.lstrip("/")).resolve()
+    return target.is_relative_to(ASSETS) and target.is_file()
+
+
+def cache_policy(path: str) -> str:
+    if path.startswith("/api/"):
+        return "no-store"
+    if path.startswith(("/assets/fonts/", "/assets/icons/", "/assets/vendor/")) or path.endswith(
+        (".jpeg", ".jpg", ".png", ".webp", ".avif")
+    ):
+        return "public, max-age=604800"
+    return "no-cache"  # revalida con Last-Modified: cambios de código visibles al instante
+
 
 class Handler(SimpleHTTPRequestHandler):
-    def __init__(self,*args,**kwargs):super().__init__(*args,directory=str(ROOT),**kwargs)
-    def end_headers(self):
-        self.send_header('X-Content-Type-Options','nosniff');self.send_header('X-Frame-Options','DENY');self.send_header('Referrer-Policy','same-origin');self.send_header('Cache-Control','no-store');super().end_headers()
-    def response(self,data,status=200,cookie=None):
-        payload=json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(payload)))
-        if cookie:self.send_header('Set-Cookie',cookie)
-        self.end_headers();self.wfile.write(payload)
-    def role(self):
-        try:token=SimpleCookie(self.headers.get('Cookie',''))['horno_session'].value
-        except (KeyError,TypeError):return None
-        session=SESSIONS.get(token)
-        return session['role'] if session and session['expires']>time.time() else None
-    def do_GET(self):
-        path=urlparse(self.path).path
-        if path=='/api/state':
-            with LOCK,connect() as db:s=read(db)
-            role=self.role();s['role']=role
-            if not role:s['orders']=[]
-            elif role=='repartidor':s['orders']=[o for o in s['orders'] if o['type']=='delivery' and (o['status'] in ['ready','new','prep'] or o.get('driver')=='Repartidor 1')]
-            return self.response(s)
-        if path.startswith('/api/'):return self.response({'error':'No encontrado.'},404)
-        # Lista explícita: nunca servir BD, claves ni código del servidor.
-        if path not in ['/','/index.html','/pos.html','/admin.html','/repartidor.html','/app.css','/premium.css','/motion.js','/store.js'] and not (path.startswith('/assets/') and (ROOT/path.lstrip('/')).resolve().is_relative_to((ROOT/'assets').resolve()) and (ROOT/path.lstrip('/')).is_file()):
-            return self.response({'error':'No encontrado.'},404)
-        super().do_GET()
-    def do_POST(self):
-        # Bloquear peticiones originadas en otro sitio, también en la red local.
-        origin=self.headers.get('Origin')
-        if origin and urlparse(origin).netloc!=self.headers.get('Host'):return self.response({'error':'Origen no permitido.'},403)
-        if self.headers.get_content_type()!='application/json':return self.response({'error':'Se requiere JSON.'},415)
-        try:
-            size=int(self.headers.get('Content-Length','0'));require(0<size<100000,'Petición inválida.')
-            a=json.loads(self.rfile.read(size));require(isinstance(a,dict),'Petición inválida.')
-            path=urlparse(self.path).path
-            if path=='/api/login':
-                ip=self.client_address[0];attempt=ATTEMPTS.get(ip,[]);attempt=[t for t in attempt if t>time.time()-300];require(len(attempt)<12,'Demasiados intentos. Espera cinco minutos.')
-                role=a.get('role');require(role in CREDENTIALS,'Selecciona un perfil válido.')
-                if not hmac.compare_digest(str(a.get('password','')),CREDENTIALS[role]):ATTEMPTS[ip]=attempt+[time.time()];raise Invalid('Clave incorrecta.')
-                token=secrets.token_urlsafe(32);SESSIONS[token]={'role':role,'expires':time.time()+43200};ATTEMPTS.pop(ip,None)
-                return self.response({'role':role},cookie=f'horno_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200')
-            if path=='/api/logout':
-                try:SESSIONS.pop(SimpleCookie(self.headers.get('Cookie',''))['horno_session'].value,None)
-                except KeyError:pass
-                return self.response({'ok':True},cookie='horno_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
-            if path=='/api/track':
-                with LOCK,connect() as db:s=read(db)
-                o=next((o for o in s['orders'] if o['id']==text(a.get('id')).upper() and o['phone']==''.join(c for c in str(a.get('phone','')) if c.isdigit())),None)
-                require(o is not None,'No encontramos un pedido con ese folio y teléfono.')
-                return self.response({k:o.get(k) for k in ['id','status','slot','total','type','picked']})
-            require(path=='/api/action','Ruta no encontrada.')
-            with LOCK,connect() as db:
-                db.execute('BEGIN IMMEDIATE');s=read(db);result=action(s,a,self.role());write(db,s)
-            return self.response(result)
-        except (Invalid,ValueError,TypeError,KeyError) as e:return self.response({'error':str(e) if isinstance(e,Invalid) else 'Datos inválidos.'},400)
-        except Exception:
-            import traceback;traceback.print_exc();return self.response({'error':'No se pudo guardar la operación.'},500)
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, directory=str(ROOT), **kwargs)
 
-if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=8000);parser.add_argument('--host',default='0.0.0.0');args=parser.parse_args()
+    # -- utilidades ---------------------------------------------------------- #
+    def secure(self) -> bool:
+        return os.environ.get("HORNO_SECURE") == "1" or self.headers.get("X-Forwarded-Proto") == "https"
+
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", CSP)
+        path = urlparse(self.path).path
+        self.send_header("Cache-Control", cache_policy(path))
+        if path in STAFF_PAGES:  # pantallas de personal fuera de buscadores
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
+        if self.secure():
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+        super().end_headers()
+
+    def response(self, data: dict[str, Any], status: int = 200, cookie: str | None = None) -> None:
+        payload = json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+
+    def session_cookie(self, value: str, max_age: int) -> str:
+        parts = [f"horno_session={value}", "HttpOnly", "SameSite=Strict", "Path=/", f"Max-Age={max_age}"]
+        return "; ".join(parts + (["Secure"] if self.secure() else []))
+
+    def token(self) -> str | None:
+        try:
+            return SimpleCookie(self.headers.get("Cookie", ""))["horno_session"].value
+        except (KeyError, TypeError):
+            return None
+
+    def role(self) -> str | None:
+        return session_role(self.token())
+
+    def client_ip(self) -> str:
+        """IP real del cliente; solo se confía en X-Forwarded-For si la petición llega del proxy local."""
+        peer = self.client_address[0]
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        if os.environ.get("HORNO_TRUSTED_PROXY") == "1" and peer in ("127.0.0.1", "::1") and forwarded:
+            return forwarded.split(",")[-1].strip()[:45]
+        return peer
+
+    def who(self) -> tuple[str | None, str | None]:
+        return session_who(self.token())
+
+    def read_json(self) -> dict[str, Any]:
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            require(0 < size < 100000, "Petición inválida.")
+            body = json.loads(self.rfile.read(size))
+        except ValueError as e:
+            raise Invalid("Petición inválida.") from e
+        require(isinstance(body, dict), "Petición inválida.")
+        return body
+
+    # -- GET / HEAD ---------------------------------------------------------- #
+    def serve(self, head: bool) -> None:
+        url = urlparse(self.path)
+        if url.path == "/api/state":
+            with LOCK, connect() as db:
+                s = read(db)
+            role = self.role()
+            since = parse_qs(url.query).get("since", [None])[0]
+            if since == str(s["rev"]):  # nada cambió: respuesta mínima
+                return self.response({"rev": s["rev"], "role": role, "unchanged": True})
+            return self.response(view_for(s, role, self.who()[1]))
+        if url.path.startswith("/api/") or not static_ok(url.path):
+            return self.response({"error": "No encontrado."}, 404)
+        return super().do_HEAD() if head else super().do_GET()
+
+    def do_GET(self) -> None:
+        self.serve(head=False)
+
+    def do_HEAD(self) -> None:
+        self.serve(head=True)
+
+    # -- POST ---------------------------------------------------------------- #
+    def do_POST(self) -> None:
+        # Bloquear peticiones originadas en otro sitio, también en la red local.
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            return self.response({"error": "Origen no permitido."}, 403)
+        if self.headers.get_content_type() != "application/json":
+            return self.response({"error": "Se requiere JSON."}, 415)
+        try:
+            return self.route(urlparse(self.path).path, self.read_json())
+        except TooMany as e:
+            return self.response({"error": str(e)}, 429)
+        except Invalid as e:
+            return self.response({"error": str(e)}, 400)
+        except (KeyError, TypeError, ValueError):
+            # Payload mal formado que escapó a la validación: se registra para detectar bugs reales.
+            traceback.print_exc()
+            return self.response({"error": "Datos inválidos."}, 400)
+        except Exception:
+            traceback.print_exc()
+            return self.response({"error": "No se pudo guardar la operación."}, 500)
+
+    def route(self, path: str, a: dict[str, Any]) -> None:
+        ip = self.client_ip()
+        if path == "/api/login":
+            check_limit(f"login:{ip}", 12, 300)
+            profile = a.get("role")
+            require(profile in CREDENTIALS, "Selecciona un perfil válido.")
+            check_limit(f"login-role:{profile}", 40, 300)
+            if not hmac.compare_digest(str(a.get("password", "")).encode(), CREDENTIALS[profile].encode()):
+                strike(f"login:{ip}", f"login-role:{profile}")
+                raise Invalid("Clave incorrecta.")
+            forgive(f"login:{ip}")
+            cookie = self.session_cookie(open_session(profile), SESSION_SECONDS)
+            return self.response({"role": PROFILES[profile][0]}, cookie=cookie)
+        if path == "/api/logout":
+            close_session(self.token())
+            return self.response({"ok": True}, cookie=self.session_cookie("", 0))
+        if path == "/api/track":
+            folio = text(a.get("id")).upper()
+            check_limit(f"track:{ip}", 40, 300)
+            check_limit(f"track-folio:{folio}", 20, 300)
+            strike(f"track:{ip}", f"track-folio:{folio}")
+            with LOCK, connect() as db:
+                s = read(db)
+            o = next((o for o in s["orders"] if o["id"] == folio and o["phone"] == digits(a.get("phone"))), None)
+            require(o is not None, "No encontramos un pedido con ese folio y teléfono.")
+            return self.response({k: o.get(k) for k in ("id", "status", "slot", "total", "type", "picked")})
+        require(path == "/api/action", "Ruta no encontrada.")
+        order = a.get("order")
+        if a.get("action") == "place" and isinstance(order, dict) and order.get("type") != "pos":
+            check_limit(f"place:{ip}", 12, 600)
+            strike(f"place:{ip}")
+        with LOCK, connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            s = read(db)
+            result = action(s, a, *self.who())
+            write(db, s)
+        return self.response(result)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=int(os.environ.get("HORNO_PORT", "8000")))
+    parser.add_argument("--host", default=os.environ.get("HORNO_HOST", "0.0.0.0"))
+    args = parser.parse_args()
     initialize()
-    print(f'El Horno: http://localhost:{args.port} · SQLite: {DB}',flush=True)
-    print(f'Claves del personal: {KEYS} (no se sirven por HTTP)',flush=True)
-    ThreadingHTTPServer((args.host,args.port),Handler).serve_forever()
+    print(f"El Horno: http://localhost:{args.port} · SQLite: {DB}", flush=True)
+    print(f"Claves del personal: {KEYS} (no se sirven por HTTP)", flush=True)
+    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
