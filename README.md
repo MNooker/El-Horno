@@ -1,124 +1,111 @@
-# El Horno
+# 🥐 El Horno
 
-[Ver demo pública](https://mnooker.github.io/El-Horno/) · [Repositorio](https://github.com/MNooker/El-Horno)
+Sistema completo para una panadería: **tienda web**, **caja (punto de venta)**, **administración** y **app de reparto**, con un servidor Python y una base SQLite. Sin dependencias: solo la biblioteca estándar de Python.
 
-La demo de Pages permite explorar los cuatro módulos con datos de ejemplo. No guarda
-pedidos ni cobros. Para actualizarla: `python scripts/build_pages.py`, revisar `docs/`
-y subir los cambios a `main`. Pages publica `main /docs`. El servidor Python se ejecuta
-por separado para operaciones reales.
+[Demo pública](https://mnooker.github.io/El-Horno/) (datos de ejemplo, no guarda pedidos) · [Cambios](CHANGELOG.md) · [Activos y licencias](ASSETS.md)
 
-Web de pedidos, punto de venta, administración y reparto con servidor Python y base SQLite en esta PC. No necesita instalar paquetes de Python ni servicios de base de datos adicionales.
+## Qué incluye
 
-Actualización del 17 de noviembre: reglas y seis skills de desarrollo, dinero decimal,
-recuperación de ticket tras fallos de conexión y bloqueo de acciones de reparto sin red.
-Detalle y próximos pasos en [Avances](docs/AVANCES-2026-11-17.md).
-FastAPI y Expo están documentados como destino de migración, todavía no implementados.
+| Módulo | Ruta | Para quién |
+|---|---|---|
+| Tienda | `/` | Clientes: piden para recoger o a domicilio y siguen su pedido con folio y teléfono |
+| Caja | `/pos.html` | Mostrador: ventas en efectivo con cambio, cobros con terminal, ticket imprimible |
+| Administración | `/admin.html` | Dueño: pedidos, existencias, precios, productos, textos del sitio, ventas y CSV |
+| Reparto | `/repartidor.html` | Hasta 5 repartidores, cada uno con su clave y sus propias entregas |
 
-## Abrir
+**Separación real entre perfiles.** Cada rol recibe del servidor solo los datos que necesita: caja ve solo sus ventas, reparto ve ofertas sin nombre ni teléfono del cliente, y las acciones se validan en el servidor, no en el navegador.
 
-- En esta PC: http://localhost:8000/
-- Desde otro dispositivo en la misma red Wi-Fi: `http://<IP-de-tu-equipo>:8000/` (arranca con `HORNO_HOST=0.0.0.0` si hace falta).
-- Caja: `/pos.html`
-- Administración: `/admin.html`
-- Repartidor: `/repartidor.html`
+## Inicio rápido
 
-La IP de la PC puede cambiar al reconectarse al router. La PC debe estar encendida y conectada a la misma red. Si un dispositivo no conecta, revisar primero aislamiento Wi-Fi y firewall; no se configuró acceso por Internet ni se abrieron puertos en el router.
-
-## Accesos
-
-Las claves generadas de los perfiles `admin`, `caja` y `repartidor1`…`repartidor5` (una por repartidor) están en `data/accesos.json`, accesible únicamente desde el sistema de archivos de la PC. Ese archivo y la base de datos están bloqueados por el servidor web. Elegir el perfil correspondiente en el formulario de acceso. Administración puede abrir todos los módulos.
-
-Las sesiones duran 12 horas y se invalidan cuando se reinicia el servidor. Hay 5 repartidores; cada uno ve y mueve solo sus entregas. Si existía una clave única `repartidor`, pasa a `repartidor1` al arrancar.
-
-## Servidor
-
-Ya está instalado y habilitado como servicio **de usuario**, por lo que arranca al iniciar tu sesión de Linux:
+Requiere Python 3.11+ (probado con 3.13). Node solo para las pruebas del cliente.
 
 ```sh
+python server.py            # http://localhost:8000
+```
+
+Al primer arranque se crea `data/accesos.json` con una clave por perfil (`admin`, `caja`, `repartidor1`…`repartidor5`). Ese archivo y la base de datos nunca se sirven por HTTP; guárdalos de forma privada.
+
+Variables de entorno:
+
+| Variable | Efecto | Por defecto |
+|---|---|---|
+| `HORNO_HOST` / `HORNO_PORT` | Dirección y puerto | `0.0.0.0` / `8000` |
+| `HORNO_DATA_DIR` | Carpeta de datos (úsala para pruebas) | `./data` |
+| `HORNO_SECURE=1` | Cookies `Secure` y HSTS (detrás de HTTPS) | desactivado |
+| `HORNO_TRUSTED_PROXY=1` | Usa `X-Forwarded-For` si viene de 127.0.0.1 | desactivado |
+| `HORNO_BACKUP_KEEP` | Respaldos que conserva `backup.py` | `14` |
+
+Desde otro dispositivo de la red: `http://<IP-de-tu-equipo>:8000/`. Revisa firewall y aislamiento Wi-Fi si no conecta. Esa configuración HTTP es para una red local de confianza.
+
+### Como servicio (systemd de usuario)
+
+```sh
+systemctl --user enable --now el-horno.service
 systemctl --user status el-horno.service
-systemctl --user restart el-horno.service
-systemctl --user stop el-horno.service
 journalctl --user -u el-horno.service -n 50
 ```
 
-El servicio se define en `~/.config/systemd/user/el-horno.service`.
+Hay una plantilla en `deploy/el-horno.service`.
 
-Para iniciarlo manualmente, detener primero el servicio para liberar el puerto, entrar a esta carpeta y ejecutar:
+## Cómo funciona un pedido
 
-```sh
-python server.py --port 8000
-```
+1. El cliente elige productos, entrega y horario. El servidor valida precios, existencias y anticipación, crea el folio y descuenta piezas en una sola transacción.
+2. Administración lo pasa a *preparación* y *listo*. Solo administración cancela (con motivo) y devuelve las piezas una vez.
+3. **Recoger:** administración confirma cobro y entrega. **Domicilio:** un repartidor acepta, recoge y confirma el cobro.
+4. El cliente consulta el estado con folio y teléfono; el personal ve los cambios en segundos.
 
-`python serve.py` conserva el acceso al mismo servidor. Se escucha en todas las interfaces de red para permitir dispositivos de la LAN. Esta configuración HTTP es para una red local de confianza. La publicación por Internet requiere HTTPS y una configuración de despliegue adicional.
+Garantías: sin existencias negativas, sin cambios de estado repetidos, sin duplicados al reintentar un pedido y dinero con `Decimal`. Dos clientes comprando la última pieza se resuelve dentro de una transacción.
 
-## Flujos
+## Seguridad
 
-1. El cliente elige productos, cantidad, recoger o domicilio, nombre, teléfono y horario.
-2. El servidor valida precios, existencia y anticipación; crea el folio y descuenta las piezas en una transacción SQLite.
-3. Administración pasa el pedido de recibido a preparación y listo. Solo administración puede cancelarlo antes de la ruta y devolver las piezas una sola vez.
-4. Para recoger, administración confirma cobro y entrega. Para domicilio, el repartidor acepta, recoge y confirma cobro y entrega. Puede abrir navegación o llamar al cliente.
-5. El cliente consulta el estado con folio y teléfono. Las pantallas del personal consultan cambios cada dos segundos.
-6. Caja registra ventas en efectivo con cambio, o cobros hechos manualmente con una terminal; ofrece ticket imprimible.
-7. Administración gestiona existencias, precios, productos nuevos, textos del sitio y tarifas; muestra ventas completadas, favoritos, gráfico semanal y exportación CSV.
+- CSP estricta (`script-src 'self'`), páginas del personal con `noindex` y lista blanca de archivos estáticos.
+- Sesiones de 12 h, límites de intentos de acceso, 3 pedidos activos por teléfono y 60 piezas por pedido web; los pedidos sin atender caducan a los 30 min.
+- Bitácora de auditoría dentro de cada pedido.
+- Los pagos en línea son **simulados**: no hay pasarela; elegir pago online no marca el pedido como pagado.
 
-El servidor impide existencias negativas, cobros en efectivo insuficientes, cambios de estado repetidos y duplicados al reintentar un mismo pedido. La venta de una última pieza desde dos clientes se resuelve dentro de una transacción.
+### HTTPS y proxy inverso
 
-## Base y respaldo
-
-- Base: `data/elhorno.sqlite3`.
-- Tablas: `settings`, `products`, `orders`, `meta`.
-- Los pedidos conservan una copia del nombre y precio de los artículos vendidos.
-- Los archivos SQLite auxiliares `-wal` y `-shm` son normales mientras el servidor está abierto.
-- La base se inicializa solo si está vacía y conserva los datos al reiniciar.
-- Los datos anteriores de localStorage permanecen en el navegador; no se borran ni se importan automáticamente.
-
-Para hacer un respaldo consistente incluso mientras el servidor está activo:
+En `deploy/` hay ejemplos de `Caddyfile` y `nginx.conf`. Detrás de un proxy:
 
 ```sh
-python backup.py
+HORNO_HOST=127.0.0.1 HORNO_SECURE=1 HORNO_TRUSTED_PROXY=1 python server.py
 ```
 
-La copia queda en `data/backups/`. Guardar también `data/accesos.json` de forma privada. No sustituir una base activa con una copia mientras el servidor esté funcionando.
+Cambia `tienda.example.com` por tu dominio. No se probó con un dominio real.
 
-## Material de ejemplo y límites
+## Datos y respaldo
 
-Se conservaron 16 productos y tres pedidos de ejemplo iniciales, marcados como tales y excluidos de ventas y ganancias. Los precios, dirección, teléfono, horarios, reseñas y textos legales iniciales son de demostración; personalizarlos antes de atender clientes. Las imágenes y el logo se extrajeron del HTML proporcionado y se usan como ilustraciones.
-
-Los pagos en línea son simulados; no existe una integración bancaria ni una pasarela. Elegir pago online no marca el pedido como pagado: se requiere confirmación manual al entregar. Tarjeta en caja es únicamente el registro de un cobro realizado fuera del sistema. La navegación abre Google Maps; no hay seguimiento GPS de la ubicación del repartidor.
-
-## Verificación
+Base `data/elhorno.sqlite3` (tablas `settings`, `products`, `orders`, `meta`); se inicializa solo si está vacía. Los pedidos guardan copia del nombre y precio vendidos.
 
 ```sh
-python check.py
+python backup.py     # copia consistente con el servidor en marcha
 ```
 
-27 pruebas del servidor sobre datos temporales y 8 del cliente con red simulada, más sintaxis JS y JSON-LD. La verificación requiere Python y Node; no instala paquetes. Incluye pedidos, entrega, cancelaciones, permisos, dinero decimal, concurrencia, persistencia, privacidad y recuperación ante fallos de red. El detalle de la revisión actual está en el informe de avances. Las pruebas de navegador usan una base separada y no añaden ventas a la base principal.
+Deja la copia en `data/backups/` (verifica integridad, rota las últimas 14 y respalda `accesos.json`). No reemplaces una base activa mientras el servidor corre.
 
-## Revisión responsive y app de reparto
+Los productos, precios, dirección, teléfono, horarios y textos legales iniciales son de **demostración**: personalízalos antes de atender clientes.
 
-Reparto tiene interfaz propia con navegación inferior, disponibilidad, ofertas, entrega activa, confirmación explícita de cobro, ganancias, historial y cuenta. No representa seguimiento GPS: la navegación se abre en Maps. Caja ofrece ticket desplegable desde una barra inferior en móvil. Se midieron las cuatro rutas a 320, 390, 768 y 1440 px sin desbordamiento horizontal, y se probaron entrega y cobro móvil sobre la base de pruebas.
+## Desarrollo y pruebas
 
-## Dirección visual: El ritual del pan
+```sh
+python check.py      # 27 pruebas del servidor + 8 del cliente + sintaxis, sobre base temporal
+```
 
-Rediseño editorial con Plus Jakarta Sans y Cormorant Garamond locales, tarjetas con superficies anidadas y acentos terracota/cacao. La landing organiza selección, oficio, formas de pedir, visita, preguntas y cierre; se retiraron reseñas ficticias. Las operaciones mantienen la interfaz de caja, panel de administración y app de reparto. Detalles y licencias: ASSETS.md.
+QA opcional con Playwright (no es dependencia del proyecto): `scripts/qa_visual.py` (capturas, axe y desbordamiento a varios anchos) y `scripts/qa_flows.py` (compra, administración, caja y aislamiento de punta a punta).
 
-GSAP y ScrollTrigger presentan la landing; Lenis es el único motor de scroll suave y no se activa con puntero táctil o movimiento reducido. Diálogos nativos con transiciones cortas y respuesta inmediata al teclado. Sin Three.js.
+```
+server.py        servidor y reglas de negocio     store.js        cliente compartido
+assets/pages/    script de cada página            ux.css          capa final de estilos
+deploy/          proxy y servicio                 scripts/        QA y generador de la demo
+docs/            demo estática (build_pages.py)   AGENTS.md       reglas para agentes
+```
 
-Validación de esta revisión: las cuatro rutas a 320, 390, 768 y 1440 px sin desbordamiento; detalle, bolsa y venta móvil de $38 con $100 recibidos y $62 de cambio; 27 pruebas del servidor. El navegador de pruebas dejó de responder durante la comprobación final de movimiento reducido y sin JavaScript; esa comprobación visual no se dio por completada. Los datos principales no se usaron para las operaciones de prueba.
+Reglas del repo (ver `AGENTS.md`): solo biblioteca estándar, dinero con `Decimal`, pruebas siempre con `HORNO_DATA_DIR` temporal y accesibilidad (teclado, foco, contraste, movimiento reducido).
 
+## Diseño
 
-## Calidad y QA (opcional)
+Dirección editorial «El ritual del pan»: Plus Jakarta Sans y Cormorant Garamond locales, acentos terracota y cacao, GSAP/ScrollTrigger y Lenis (desactivado con puntero táctil o movimiento reducido). Texto mínimo de 12 px y contraste revisado con axe.
 
-- `python check.py`: pruebas del servidor, del cliente (Node) y sintaxis, siempre sobre una base temporal.
-- `python scripts/qa_visual.py` y `python scripts/qa_flows.py`: capturas, axe y flujos de punta a punta con Playwright (no es dependencia del proyecto).
-- Scripts de página en `assets/pages/`; capa final de estilos en `ux.css`.
-- `HORNO_SECURE=1` activa cookies `Secure` y HSTS detrás de HTTPS.
-- Límites: 3 pedidos activos por teléfono, 60 piezas por pedido web, caducidad de pedidos sin atender a los 30 min.
-- Respaldos: `python backup.py` (conserva 14, ver `HORNO_BACKUP_KEEP`).
+## Límites conocidos
 
-## HTTPS y proxy inverso
-
-Ejemplos listos en `deploy/` (`Caddyfile`, `nginx.conf`, `el-horno.service`). Detrás de un proxy, arranca con
-`HORNO_HOST=127.0.0.1 HORNO_SECURE=1 HORNO_TRUSTED_PROXY=1`: así solo el proxy local es alcanzable, las cookies son `Secure`
-y los límites de intentos usan la IP real del cliente (`X-Forwarded-For`, solo si la petición viene de 127.0.0.1).
-Cambia `tienda.example.com` por tu dominio; no se probó contra un dominio real.
+Un solo servidor y una sola sucursal; no hay seguimiento GPS (la navegación abre Google Maps); los repartidores son 5 perfiles fijos, sin tabla de usuarios. FastAPI y Expo están documentados como destino de migración, no implementados.
