@@ -68,6 +68,36 @@ python server.py --port 8000
 
 `python serve.py` conserva el acceso al mismo servidor. Se escucha en todas las interfaces de red para permitir dispositivos de la LAN. Esta configuración HTTP es para una red local de confianza. La publicación por Internet requiere HTTPS y una configuración de despliegue adicional.
 
+## Actualizaciones automáticas
+
+En el equipo Linux que ejecuta El Horno, actualiza el checkout una vez y
+habilita el temporizador con la misma cuenta que ejecuta el servicio:
+
+```sh
+cd ~/El-Horno
+python3 backup.py
+git pull --ff-only origin main
+install -Dm644 deploy/el-horno-update.service ~/.config/systemd/user/el-horno-update.service
+install -Dm644 deploy/el-horno-update.timer ~/.config/systemd/user/el-horno-update.timer
+systemctl --user daemon-reload
+systemctl --user restart el-horno.service
+systemctl --user enable --now el-horno-update.timer
+```
+
+Si la base usa una ubicación distinta de `~/El-Horno/data`, usa el mismo
+`HORNO_DATA_DIR` para el respaldo inicial y configúralo en la unidad
+actualizadora antes de habilitarla.
+Usa la misma ruta del checkout en ambas unidades.
+
+Cada cinco minutos el temporizador comprueba `main`. Si encuentra una versión
+nueva, valida el código en un directorio temporal, respalda SQLite y actualiza
+el checkout antes de reiniciar el servidor. Los cambios locales o una rama
+divergente detienen la actualización. Los reinicios pueden cerrar las sesiones
+del personal. Cuando la actualización termina, basta refrescar el navegador.
+
+Comprueba el temporizador con `systemctl --user list-timers el-horno-update.timer`
+y sus resultados con `journalctl --user -u el-horno-update.service -n 50`.
+
 ## Flujos
 
 1. El cliente elige productos, cantidad, recoger o domicilio, nombre, teléfono y horario.
