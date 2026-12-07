@@ -451,6 +451,97 @@ def prepayroll_flow(browser, base: str, keys: dict[str, str], admin: BrowserCont
          "bloqueo «No hay tarifa vigente»; 7 h 34 min × $120.00/h = $908.00 y permiso 8 h × $120.00/h = $960.00 (total $1,868.00); aprobada; una tarifa posterior no la cambia; otro rol: 403; móvil sin desborde")
 
 
+def cash_flow(browser, make, base: str, keys: dict[str, str], data: str) -> None:
+    """Corte de caja en Administración: cálculo en vivo, cierre con motivo, conciliación parcial, móvil y permisos."""
+    import time
+    admin = make()
+    send(admin, base, "login", role="admin", password=keys["admin"])
+    # Se parte de un corte limpio: las compras de los flujos anteriores no deben mezclarse con este caso.
+    before = fetch(admin, base, "cash")[1]["cashSalesCents"]
+    assert send(admin, base, "cash", action="close", float=0, counted=before / 100, requestId="qa-baseline-0001")[0] == 200
+    now = int(time.time() * 1000)
+    sales = [("QA-C1", "pos", "cash", 50.0), ("QA-C2", "pickup", "cash", 20.5), ("QA-C3", "pos", "card", 120.5),
+             ("QA-C4", "delivery", "transfer", 60.0), ("QA-C5", "delivery", "cash", 80.0)]
+    with sqlite3.connect(Path(data) / "elhorno.sqlite3") as db:
+        for oid, typ, pay, total in sales:
+            db.execute("INSERT INTO orders VALUES(?,?)", (oid, json.dumps(dict(
+                id=oid, type=typ, status="done", pay=pay, total=total, paid=True, paymentStatus="pagado", at=now, completedAt=now,
+                name="QA", phone="", addr="", slot="", note="", items=[], sub=total, fee=0))))
+    page = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX").new_page()
+    page.goto(base + "/admin.html")
+    page.locator("dialog.login input[name=password]").fill(keys["admin"])
+    page.locator("dialog.login button").click()
+    page.locator('.chip[data-t="cash"]').click()
+    expect(page.locator("#cash-open-title")).to_be_visible()
+    methods = page.locator("[data-cash-content] tbody tr")
+    expect(methods.nth(0)).to_contain_text("Efectivo3$150.50")
+    expect(methods.nth(1)).to_contain_text("Tarjeta1$120.50")
+    expect(methods.nth(2)).to_contain_text("Transferencia1$60.00")
+    expect(page.locator("[data-cash-content]")).to_contain_text("$80.00 lo cobraron repartidores")
+    close = page.locator("[data-cash-close]")
+    expect(close).to_be_disabled()
+    expect(page.locator("[data-cash-readout]")).to_have_text("Escribe el fondo inicial (0 si no había).")
+    form = page.locator("[data-cash-form]")
+    form.locator("input[name=float]").fill("100")
+    expect(page.locator("[data-cash-readout]")).to_contain_text("Esperado en caja: $170.50 (fondo $100.00 + ventas en efectivo $70.50). Escribe el efectivo contado.")
+    form.locator("input[name=counted]").fill("168.50")
+    expect(page.locator("[data-cash-readout]")).to_contain_text("Faltan $2.00. Escribe el motivo de la diferencia.")
+    expect(close).to_be_disabled()
+    form.locator("input[name=note]").fill("Cambio dado de más")
+    expect(close).to_be_enabled()
+    shot(page, "corte-escritorio")
+    close.click()
+    page.locator("dialog.ask").get_by_text("Esperado $170.50, contado $168.50: Faltan $2.00.").wait_for()
+    page.locator("dialog.ask button[value=yes]").click()
+    expect(page.locator("[data-cash-status]")).to_contain_text("cerrado: Faltan $2.00.")
+    first = page.locator("[data-cash-content] tbody tr", has_text="Faltan $2.00").first
+    expect(first).to_contain_text("2 por verificar ($180.50)")
+    row_id = first.locator("th").inner_text().split()[-1]
+    # Conciliación parcial: se verifica la tarjeta; la transferencia queda pendiente.
+    first.get_by_role("button", name=f"Ver y conciliar el corte {row_id}").click()
+    expect(page.locator("#cash-rec-title")).to_be_focused()
+    expect(page.locator("[data-cash-status]")).to_have_text("")  # «Procesando…» no se queda pegado
+    verify = page.locator("[data-cash-verify]")
+    expect(verify).to_be_disabled()
+    page.get_by_label("QA-C3").check()
+    expect(verify).to_be_enabled()
+    shot(page, "corte-conciliacion")
+    verify.click()
+    expect(page.locator("[data-cash-status]")).to_contain_text("1 venta(s) verificada(s). Quedan 1 por verificar.")
+    page.locator("[data-cash-all]").click()
+    page.locator("[data-cash-verify]").click()
+    expect(page.locator("[data-cash-status]")).to_have_text(f"Corte {row_id} conciliado.")
+    expect(page.locator("[data-cash-rec]")).to_contain_text("Todas las ventas con tarjeta y transferencia de este corte están verificadas.")
+    # Los cierres no se pueden modificar desde el navegador: reenviar el mismo requestId conserva el original.
+    again = send(admin, base, "cash", action="close", float=0, counted=before / 100, requestId="qa-baseline-0001")
+    assert again[0] == 200 and again[1]["replayed"] is True, again
+    page.reload()
+    expect(page.locator("#cash-open-title")).to_be_visible()  # la pestaña se conserva con #corte
+    expect(page.locator("[data-cash-content] tbody tr", has_text="Faltan $2.00")).to_contain_text("Sin pendientes")
+    # Móvil: las tablas pasan a tarjetas, sin desborde horizontal.
+    phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX").new_page()
+    phone.goto(base + "/admin.html")
+    phone.locator("dialog.login input[name=password]").fill(keys["admin"])
+    phone.locator("dialog.login button").click()
+    phone.locator('.chip[data-t="cash"]').click()
+    expect(phone.locator("#cash-open-title")).to_be_visible()
+    phone.locator("[data-cash-form] input[name=float]").fill("100")
+    overflow = phone.evaluate("document.documentElement.scrollWidth - innerWidth")
+    shot(phone, "corte-movil")
+    assert overflow <= 0, overflow
+    # Permisos reales: caja ve su corte pero no el historial ni la conciliación; reparto no entra.
+    caja, rider = make(), make()
+    login(caja, base, "caja", keys["caja"])
+    status, view = fetch(caja, base, "cash")
+    assert status == 200 and "closings" not in view, (status, view.keys())
+    assert fetch(caja, base, "cash?closing=1")[0] == 403
+    assert send(caja, base, "cash", action="verify", closing=1, orders=["QA-C3"])[0] == 403
+    login(rider, base, "repartidor1", keys["repartidor1"])
+    assert fetch(rider, base, "cash")[0] == 403
+    note("Corte de caja en Administración", "Esperado = fondo + efectivo de mostrador/recoger; diferencia exige motivo; cierre confirmado; conciliación parcial y total; caja y reparto limitados",
+         "efectivo $150.50 con $80.00 de reparto aparte; esperado $170.50, contado $168.50 → faltan $2.00 con motivo; 2 por verificar → 1 → conciliado; reenvío conserva el original; recarga conserva la pestaña; móvil sin desborde; caja 200 sin historial y 403 al conciliar; reparto 403")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="horno-flows-") as data, sync_playwright() as pw:
         port = free_port()
@@ -471,6 +562,7 @@ def main() -> int:
             pos_flow(make().new_page(), base, keys["caja"])
             print("OK caja: ticket persistente y cobro exacto")
             attendance_flows(browser, make, base, keys, data)
+            cash_flow(browser, make, base, keys, data)
             print("\n| Caso | Esperado | Observado |\n|---|---|---|")
             for row in REPORT:
                 print("| " + " | ".join(row) + " |")

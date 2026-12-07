@@ -886,6 +886,18 @@ def cash_view(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) 
         return cash_reconciliation(db, integer(a["closing"], 1, 2**53 - 1))
     if actor["role"] not in ("admin", "caja"):
         raise Forbidden("Acceso de caja requerido.")
+    window = cash_window(db, a)
+    if actor["role"] != "admin":
+        return window
+    recent = db.execute("SELECT id,closed_by,closed_at,expected_cents,counted_cents,difference_cents "
+                        "FROM cash_closings ORDER BY id DESC LIMIT 20").fetchall()
+    return window | {"closings": [
+        {"id": r[0], "closedBy": r[1], "closedAt": r[2], "expectedCents": r[3], "countedCents": r[4], "differenceCents": r[5],
+         "pendingCount": len(pending := cash_reconciliation(db, r[0])["pending"]), "pendingCents": sum(x["totalCents"] for x in pending)}
+        for r in recent]}
+
+
+def cash_window(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]:
     start, end = db.execute("SELECT COALESCE(MAX(window_end),0) FROM cash_closings").fetchone()[0], now_ms()
     require(end > start, "El reloj del servidor quedó atrás del último corte.")
     sales = [{"id": o["id"], "type": o["type"], "pay": o["pay"], "totalCents": cents(o["total"])}
@@ -924,7 +936,7 @@ def cash_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]
     if prior:
         require(prior[1:3] == (float_cents, counted), "Ese identificador ya se usó en otra operación.")
         return json.loads(prior[3]) | {"id": prior[0], "replayed": True}
-    view = cash_view(db, a, actor)
+    view = cash_window(db, a)
     note = text(a.get("note"), 200)
     difference = counted - view["expectedCents"]
     require(difference == 0 or len(note) >= 3, "Escribe el motivo de la diferencia.")

@@ -142,6 +142,20 @@ class CashTests(unittest.TestCase):
             self.verify(closing + 1, ['EH-7'])
         self.assertEqual(self.view(actor=ADMIN, closing=closing)['verified'], [])
 
+    def test_admin_lists_recent_closings_newest_first_with_their_pending_reconciliation(self):
+        first = self.closed_with_card_and_transfers()
+        self.verify(first, ['EH-7', 'EH-8', 'EH-9'])
+        self.clock = ms(8, 22)
+        self.sale('EH-10', 'pos', 'cash', 30.00, at=ms(8, 21))
+        self.sale('EH-11', 'pos', 'card', 10.00, at=ms(8, 21))
+        second = self.close(float=0, counted=29.00, note='Billete roto', requestId='req-00000002')['id']
+        self.clock = ms(8, 23)
+        closings = self.view(actor=ADMIN)['closings']
+        self.assertEqual([(c['id'], c['pendingCount'], c['pendingCents']) for c in closings], [(second, 1, 1000), (first, 0, 0)])
+        self.assertEqual((closings[0]['expectedCents'], closings[0]['countedCents'], closings[0]['differenceCents']), (3000, 2900, -100))
+        self.assertEqual(closings[0]['closedBy'], 'caja')
+        self.assertNotIn('closings', self.view(actor=CAJA))
+
     # -- seam 4: permisos ------------------------------------------------------ #
     def test_caja_closes_its_cut_admin_reconciles_and_couriers_have_no_access(self):
         closing = self.closed_with_card_and_transfers()                  # lo cierra caja

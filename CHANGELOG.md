@@ -1,5 +1,12 @@
 # Cambios
 
+## Corte de caja y conciliación
+- Tablas nuevas `cash_closings` y `cash_verifications` (solo se agregan; pedidos, ventas y nómina no cambian). Son inmutables: no se actualizan ni se borran.
+- `/api/cash`: el servidor calcula con Decimal el efectivo esperado (fondo + ventas en efectivo de mostrador y recoger desde el último corte). El efectivo cobrado por repartidores se informa aparte y no entra al cajón; no hay devoluciones que restar porque solo se cancela antes de cobrar.
+- Cierre idempotente por `requestId`: una diferencia exige motivo y cada venta cuenta en un solo corte.
+- Conciliación pedido por pedido de tarjeta y transferencias; lo no verificado queda pendiente. Caja y Administración cierran; solo Administración concilia y consulta cortes; reparto no tiene acceso.
+- Nueva pestaña «Corte de caja» en Administración (escritorio y móvil) con cálculo en vivo en centavos enteros y confirmación antes de cerrar.
+
 ## Prenómina (incidencias y desglose aprobado)
 - Tablas nuevas `pay_rates`, `absences`, `prepayrolls` y `prepayroll_deliveries` (solo se agregan; la nómina manual no cambia). Son inmutables: no se actualizan ni se borran.
 - Prenómina por empleado y periodo (hasta 31 días), calculada en servidor con Decimal: horas trabajadas × tarifa vigente ese día, permisos con o sin goce elegidos por Administración y comisión por entrega (`driverPay` congelado al aceptar el pedido).
