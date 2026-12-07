@@ -66,6 +66,8 @@ Para iniciarlo manualmente, detener primero el servicio para liberar el puerto, 
 python server.py --port 8000
 ```
 
+El código del servidor está en `server.py` (HTTP) y un módulo por dominio: `core`, `database`, `sessions`, `staff`, `attendance`, `prepayroll`, `cash` y `orders`; se inicia siempre con `python server.py`.
+
 `python serve.py` conserva el acceso al mismo servidor. Se escucha en todas las interfaces de red para permitir dispositivos de la LAN. Esta configuración HTTP es para una red local de confianza. La publicación por Internet requiere HTTPS y una configuración de despliegue adicional.
 
 ## Actualizaciones automáticas

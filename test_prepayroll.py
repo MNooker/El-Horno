@@ -4,12 +4,16 @@ import secrets
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-import server
+import attendance
+import core
+import database
+import prepayroll
+import staff
 
 TZ = ZoneInfo('America/Chihuahua')
 ADMIN = {'role': 'admin', 'label': 'admin', 'employee': None}
@@ -23,8 +27,8 @@ def ms(day, hour=12):
 class PrepayrollTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        server.DB = Path(self.tmp.name) / 'test.sqlite3'
-        server.initialize()
+        core.DB = Path(self.tmp.name) / 'test.sqlite3'
+        database.initialize()
         self.addCleanup(self.tmp.cleanup)
         self.rider = self.hire('Rita Reparto', 'repartidor', 'rita.reparto')
         self.rate(self.rider, '120.00', '2026-12-01')
@@ -36,24 +40,24 @@ class PrepayrollTests(unittest.TestCase):
 
     # -- ayudantes ----------------------------------------------------------- #
     def hire(self, name, role, username):
-        with server.connect() as db:
-            server.staff_action(db, dict(action='hire', name=name, role=role, username=username, password='clave-de-prueba-12'))
+        with core.connect() as db:
+            staff.staff_action(db, dict(action='hire', name=name, role=role, username=username, password='clave-de-prueba-12'))
             return db.execute('SELECT id FROM employees WHERE name=?', (name,)).fetchone()[0]
 
     def shift(self, employee, starts, ends):
-        with server.connect() as db:
-            server.staff_action(db, dict(action='shift', employee=employee, starts=starts, ends=ends))
+        with core.connect() as db:
+            staff.staff_action(db, dict(action='shift', employee=employee, starts=starts, ends=ends))
 
     def punch(self, kind, when, employee=None):
         who = {'role': 'repartidor', 'label': 'rita.reparto', 'employee': employee or self.rider}
-        with patch.object(server, 'utcnow', lambda: when.astimezone(server.timezone.utc)), server.connect() as db:
+        with patch.object(attendance, 'utcnow', lambda: when.astimezone(timezone.utc)), core.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            server.record_punch(db, dict(kind=kind, requestId=secrets.token_hex(8)), who)
+            attendance.record_punch(db, dict(kind=kind, requestId=secrets.token_hex(8)), who)
 
     def act(self, actor=ADMIN, **data):
-        with server.connect() as db:
+        with core.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            return server.prepayroll_action(db, data, actor)
+            return prepayroll.prepayroll_action(db, data, actor)
 
     def rate(self, employee, hourly, since):
         return self.act(action='rate', employee=employee, hourly=float(hourly), **{'from': since})
@@ -63,12 +67,12 @@ class PrepayrollTests(unittest.TestCase):
 
     def delivery(self, order_id, day, pay=35.0, driver='rita.reparto', demo=False):
         o = dict(id=order_id, type='delivery', status='done', driver=driver, driverPay=pay, completedAt=ms(day), at=ms(day), demo=demo)
-        with server.connect() as db:
+        with core.connect() as db:
             db.execute('INSERT INTO orders VALUES(?,?)', (order_id, json.dumps(o)))
 
     def view(self, starts='2026-12-01', ends='2026-12-07'):
-        with server.connect() as db:
-            return server.prepayroll_view(db, dict(employee=self.rider, starts=starts, ends=ends))
+        with core.connect() as db:
+            return prepayroll.prepayroll_view(db, dict(employee=self.rider, starts=starts, ends=ends))
 
     def approve(self, request_id=None, **period):
         return self.act(action='approve', employee=self.rider, requestId=request_id or secrets.token_hex(8),
@@ -95,9 +99,9 @@ class PrepayrollTests(unittest.TestCase):
         self.assertEqual((line['amountCents'], line['reason']), (0, 'Trámite personal'))
 
     def test_money_rounding_is_half_up_per_line_without_float(self):
-        self.assertEqual(server.pay_cents(10000, 1), 3)    # 2.777… centavos → 3
-        self.assertEqual(server.pay_cents(10000, 1296), 3600)
-        self.assertEqual(server.pay_cents(1, 1800), 1)      # 0.5 centavo → 1
+        self.assertEqual(prepayroll.pay_cents(10000, 1), 3)    # 2.777… centavos → 3
+        self.assertEqual(prepayroll.pay_cents(10000, 1296), 3600)
+        self.assertEqual(prepayroll.pay_cents(1, 1800), 1)      # 0.5 centavo → 1
 
     # -- tarifa con vigencia ---------------------------------------------------- #
     def test_rate_applies_from_its_effective_date_and_the_latest_one_wins(self):
@@ -114,21 +118,21 @@ class PrepayrollTests(unittest.TestCase):
         other = self.hire('Sin Tarifa', 'caja', 'sin.tarifa')
         for kind, hour in [('in', 8), ('out', 16)]:
             self.punch(kind, datetime(2026, 12, 2, hour, 0, tzinfo=TZ), employee=other)
-        with server.connect() as db:
-            view = server.prepayroll_view(db, dict(employee=other, starts='2026-12-01', ends='2026-12-07'))
+        with core.connect() as db:
+            view = prepayroll.prepayroll_view(db, dict(employee=other, starts='2026-12-01', ends='2026-12-07'))
         self.assertEqual(view['blockers'], ['No hay tarifa vigente para el 2026-12-02.'])
-        with self.assertRaisesRegex(server.Invalid, 'tarifa vigente'):
+        with self.assertRaisesRegex(core.Invalid, 'tarifa vigente'):
             self.act(action='approve', employee=other, requestId='abcdefgh', starts='2026-12-01', ends='2026-12-07')
 
     def test_nothing_to_pay_is_not_approved(self):
-        with self.assertRaisesRegex(server.Invalid, 'nada que pagar'):
+        with self.assertRaisesRegex(core.Invalid, 'nada que pagar'):
             self.approve(starts='2026-12-20', ends='2026-12-21')
 
     # -- pendientes que impiden aprobar ---------------------------------------- #
     def test_open_journey_blocks_approval_and_changes_nothing(self):
         self.punch('in', datetime(2026, 12, 5, 9, 0, tzinfo=TZ))
         self.assertIn('Jornada abierta del 2026-12-05: falta la salida.', self.view()['blockers'])
-        with self.assertRaisesRegex(server.Invalid, 'Resuelve los pendientes'):
+        with self.assertRaisesRegex(core.Invalid, 'Resuelve los pendientes'):
             self.approve()
         self.assertEqual(self.count('prepayrolls'), 0)
 
@@ -139,14 +143,14 @@ class PrepayrollTests(unittest.TestCase):
         self.assertTrue(any('permiso y asistencia' in b for b in self.view()['blockers']))
 
     def test_leave_rules_reason_unique_day_shift_and_existing_attendance(self):
-        with self.assertRaisesRegex(server.Invalid, 'motivo'):
+        with self.assertRaisesRegex(core.Invalid, 'motivo'):
             self.leave('2026-12-03', True, reason='  ')
-        with self.assertRaisesRegex(server.Invalid, 'turno programado'):
+        with self.assertRaisesRegex(core.Invalid, 'turno programado'):
             self.leave('2026-12-06', True)
-        with self.assertRaisesRegex(server.Invalid, 'asistencia registrada'):
+        with self.assertRaisesRegex(core.Invalid, 'asistencia registrada'):
             self.leave('2026-12-02', False)
         self.leave('2026-12-03', False)
-        with self.assertRaisesRegex(server.Invalid, 'ya tiene un permiso'):
+        with self.assertRaisesRegex(core.Invalid, 'ya tiene un permiso'):
             self.leave('2026-12-03', True)
 
     # -- comisión por entrega ---------------------------------------------------- #
@@ -155,13 +159,13 @@ class PrepayrollTests(unittest.TestCase):
         self.delivery('EH-9002', 8)
         first = self.approve()
         self.assertEqual([x['order'] for x in first['lines'] if x['kind'] == 'delivery'], ['EH-9001'])
-        with server.connect() as db:
+        with core.connect() as db:
             self.assertEqual([r[0] for r in db.execute('SELECT order_id FROM prepayroll_deliveries')], ['EH-9001'])
             with self.assertRaises(sqlite3.IntegrityError):  # la base lo impide aunque falle el código
                 db.execute('INSERT INTO prepayroll_deliveries VALUES(?,?)', ('EH-9001', first['id']))
         second = self.view('2026-12-08', '2026-12-14')
         self.assertEqual([x['order'] for x in second['lines']], ['EH-9002'])
-        with self.assertRaisesRegex(server.Invalid, 'se traslapa'):
+        with self.assertRaisesRegex(core.Invalid, 'se traslapa'):
             self.view('2026-12-07', '2026-12-10')
 
     def test_demo_orders_and_other_drivers_do_not_pay_commission(self):
@@ -184,14 +188,14 @@ class PrepayrollTests(unittest.TestCase):
     def test_approved_records_cannot_be_rewritten_or_deleted(self):
         self.delivery('EH-9001', 4)
         self.approve()
-        with server.connect() as db:
+        with core.connect() as db:
             for sql in ('UPDATE prepayrolls SET total_cents=1', 'DELETE FROM prepayrolls',
                         'UPDATE pay_rates SET hourly_cents=1', 'DELETE FROM pay_rates', 'DELETE FROM prepayroll_deliveries'):
                 with self.assertRaises(sqlite3.DatabaseError, msg=sql):
                     db.execute(sql)
 
     def test_a_period_reads_the_attendance_once_not_once_per_day(self):
-        with patch.object(server, 'load_attendance', wraps=server.load_attendance) as load:
+        with patch.object(attendance, 'load_attendance', wraps=attendance.load_attendance) as load:
             view = self.view('2026-12-01', '2026-12-30')
         self.assertEqual(load.call_count, 1)
         self.assertEqual([x['day'] for x in view['lines'] if x['kind'] == 'worked'], ['2026-12-02'])
@@ -203,41 +207,41 @@ class PrepayrollTests(unittest.TestCase):
         self.assertEqual(self.count('prepayrolls'), 1)
         spaced = self.approve('retry-0001', starts=' 2026-12-01', ends='2026-12-07 ')    # misma operación con espacios sobrantes
         self.assertEqual((spaced['id'], spaced['replayed']), (first['id'], True))
-        with self.assertRaisesRegex(server.Invalid, 'otra operación'):
+        with self.assertRaisesRegex(core.Invalid, 'otra operación'):
             self.approve('retry-0001', starts='2026-12-01', ends='2026-12-09')
-        with self.assertRaisesRegex(server.Invalid, 'ya está aprobado'):
+        with self.assertRaisesRegex(core.Invalid, 'ya está aprobado'):
             self.approve('retry-0002')
 
     def test_only_admin_can_read_or_change_prepayroll(self):
         for data in (dict(action='rate', employee=self.rider, hourly=100.0, **{'from': '2026-12-09'}),
                      dict(action='absence', employee=self.rider, day='2026-12-03', paid=False, reason='x y z'),
                      dict(action='approve', employee=self.rider, requestId='abcdefgh', starts='2026-12-01', ends='2026-12-07')):
-            with self.assertRaises(server.Forbidden):
+            with self.assertRaises(core.Forbidden):
                 self.act(CAJA, **data)
         self.assertEqual(self.count('absences'), 0)
 
     def test_period_limits_and_validation(self):
-        with self.assertRaisesRegex(server.Invalid, '31 días'):
+        with self.assertRaisesRegex(core.Invalid, '31 días'):
             self.view('2026-12-01', '2027-01-31')
-        with self.assertRaisesRegex(server.Invalid, 'posterior'):
+        with self.assertRaisesRegex(core.Invalid, 'posterior'):
             self.view('2026-12-07', '2026-12-01')
-        with self.assertRaisesRegex(server.Invalid, 'tarifa'):
+        with self.assertRaisesRegex(core.Invalid, 'tarifa'):
             self.rate(self.rider, '0.00', '2026-12-09')
-        with self.assertRaisesRegex(server.Invalid, 'misma fecha|esa fecha'):
+        with self.assertRaisesRegex(core.Invalid, 'misma fecha|esa fecha'):
             self.rate(self.rider, '130.00', '2026-12-01')
 
     # -- migración ------------------------------------------------------------------ #
     def test_migration_adds_only_new_tables_and_keeps_manual_payroll(self):
-        legacy = server.SCHEMA.split('-- Prenómina')[0]
+        legacy = database.SCHEMA.split('-- Prenómina')[0]
         path = Path(self.tmp.name) / 'legacy.sqlite3'
         with sqlite3.connect(path) as db:
             db.executescript(legacy)
             db.execute("INSERT INTO employees(id,name,role) VALUES(1,'Ana','produccion')")
             db.execute("INSERT INTO payroll(employee_id,starts,ends,gross_cents,deductions_cents) VALUES(1,'2026-11-01','2026-11-15',500000,45000)")
             before = {t: db.execute(f'PRAGMA table_info({t})').fetchall() for t in ('employees', 'shifts', 'payroll')}
-        with patch.object(server, 'DB', path):
-            server.initialize()
-            server.initialize()  # idempotente
+        with patch.object(core, 'DB', path):
+            database.initialize()
+            database.initialize()  # idempotente
         with sqlite3.connect(path) as db:
             self.assertEqual(before, {t: db.execute(f'PRAGMA table_info({t})').fetchall() for t in before})
             self.assertEqual(db.execute('SELECT gross_cents,deductions_cents FROM payroll').fetchone(), (500000, 45000))
@@ -245,7 +249,7 @@ class PrepayrollTests(unittest.TestCase):
         self.assertLessEqual({'pay_rates', 'absences', 'prepayrolls', 'prepayroll_deliveries'}, names)
 
     def count(self, table):
-        with server.connect() as db:
+        with core.connect() as db:
             return db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
 
 

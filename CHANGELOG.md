@@ -1,5 +1,10 @@
 # Cambios
 
+## server.py dividido por dominio
+- `server.py` conserva solo el HTTP (rutas, páginas estáticas, CSP y arranque); la lógica pasó a módulos del mismo directorio: `core` (configuración, errores, conexión, validación), `database` (esquema y estado), `sessions`, `staff`, `attendance`, `prepayroll`, `cash` y `orders`. Sin cambios de comportamiento, rutas ni esquema; se sigue iniciando con `python server.py`.
+- Los módulos no forman ciclos (`core` ← `database` ← dominios ← `server`). El reloj (`core.now_ms`, `attendance.utcnow`) y la ruta de la base (`core.DB`) se leen en cada llamada para que las pruebas los sustituyan.
+- Las pruebas apuntan a los módulos nuevos; `check.py` compila todos los `.py` del directorio.
+
 ## Corte de caja y conciliación
 - Tablas nuevas `cash_closings` y `cash_verifications` (solo se agregan; pedidos, ventas y nómina no cambian). Son inmutables: no se actualizan ni se borran.
 - `/api/cash`: el servidor calcula con Decimal el efectivo esperado (fondo + ventas en efectivo de mostrador y recoger desde el último corte). El efectivo cobrado por repartidores se informa aparte y no entra al cajón; no hay devoluciones que restar porque solo se cancela antes de cobrar.

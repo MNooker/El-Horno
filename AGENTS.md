@@ -2,7 +2,7 @@
 
 ## Producto y estado real
 - Tienda, caja, administración y reparto. La app móvil es de reparto estilo Uber Delivery.
-- Hoy: Python estándar, SQLite y HTML/CSS/JavaScript; server.py y store.js.
+- Hoy: Python estándar, SQLite y HTML/CSS/JavaScript; server.py (HTTP) con un módulo por dominio (core, database, sessions, staff, attendance, prepayroll, cash, orders) y store.js.
 - apps/api y apps/mobile contienen instrucciones para una migración futura, no apps ejecutables.
 - No asumir FastAPI, React, shadcn, Expo, pnpm ni OpenAPI hasta verificar sus manifiestos.
 - Transferencias verificadas manualmente, tarjeta registrada manualmente; no hay GPS en tiempo real.

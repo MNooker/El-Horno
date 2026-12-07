@@ -12,6 +12,10 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 from zoneinfo import ZoneInfo
 
+import attendance
+import core
+import database
+import staff
 import server
 
 TZ = ZoneInfo('America/Chihuahua')
@@ -25,45 +29,45 @@ def local(day, hour, minute, second=0):
 class AttendanceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        server.DB = Path(self.tmp.name) / 'test.sqlite3'
-        server.initialize()
+        core.DB = Path(self.tmp.name) / 'test.sqlite3'
+        database.initialize()
         self.addCleanup(self.tmp.cleanup)
 
     # -- ayudantes ----------------------------------------------------------- #
     def hire(self, name, role='caja', username=None):
-        with server.connect() as db:
+        with core.connect() as db:
             data = dict(action='hire', name=name, role=role)
             if role != 'produccion':
                 data |= dict(username=username or name.lower().replace(' ', '.'), password='clave-de-prueba-12')
-            server.staff_action(db, data)
+            staff.staff_action(db, data)
             return db.execute('SELECT id FROM employees WHERE name=?', (name,)).fetchone()[0]
 
     def actor(self, employee, username, role='caja'):
         return {'role': role, 'label': username, 'employee': employee}
 
     def shift(self, employee, starts, ends):
-        with server.connect() as db:
-            server.staff_action(db, dict(action='shift', employee=employee, starts=starts, ends=ends))
+        with core.connect() as db:
+            staff.staff_action(db, dict(action='shift', employee=employee, starts=starts, ends=ends))
 
     def at(self, when):
-        return patch.object(server, 'utcnow', lambda: when.astimezone(timezone.utc))
+        return patch.object(attendance, 'utcnow', lambda: when.astimezone(timezone.utc))
 
     def punch(self, actor, kind, when, request_id=None, **extra):
-        with self.at(when), server.connect() as db:
+        with self.at(when), core.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            return server.record_punch(db, dict(kind=kind, requestId=request_id or secrets.token_hex(8), **extra), actor)
+            return attendance.record_punch(db, dict(kind=kind, requestId=request_id or secrets.token_hex(8), **extra), actor)
 
     def day(self, day_text, now=None):
-        with self.at(now or local(9, 12, 0)), server.connect() as db:
-            return server.attendance_day(db, day_text)
+        with self.at(now or local(9, 12, 0)), core.connect() as db:
+            return attendance.attendance_day(db, day_text)
 
     def correct(self, actor, **data):
-        with self.at(local(9, 12, 0)), server.connect() as db:
+        with self.at(local(9, 12, 0)), core.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            return server.correct_attendance(db, data, actor)
+            return attendance.correct_attendance(db, data, actor)
 
     def count(self, table):
-        with server.connect() as db:
+        with core.connect() as db:
             return db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
 
     # -- jornada y tiempo trabajado ------------------------------------------ #
@@ -127,17 +131,17 @@ class AttendanceTests(unittest.TestCase):
         ana = self.hire('Ana Caja')
         who = self.actor(ana, 'ana.caja')
         for kind, message in [('break_start', 'entrada primero'), ('break_end', 'entrada primero'), ('out', 'entrada primero')]:
-            with self.assertRaisesRegex(server.Invalid, message):
+            with self.assertRaisesRegex(core.Invalid, message):
                 self.punch(who, kind, local(7, 8, 0))
         self.punch(who, 'in', local(7, 8, 0))
-        with self.assertRaisesRegex(server.Invalid, 'jornada abierta'):
+        with self.assertRaisesRegex(core.Invalid, 'jornada abierta'):
             self.punch(who, 'in', local(7, 8, 5))
-        with self.assertRaisesRegex(server.Invalid, 'No hay un descanso abierto'):
+        with self.assertRaisesRegex(core.Invalid, 'No hay un descanso abierto'):
             self.punch(who, 'break_end', local(7, 8, 5))
         self.punch(who, 'break_start', local(7, 10, 0))
-        with self.assertRaisesRegex(server.Invalid, 'Termina el descanso'):
+        with self.assertRaisesRegex(core.Invalid, 'Termina el descanso'):
             self.punch(who, 'out', local(7, 10, 5))
-        with self.assertRaisesRegex(server.Invalid, 'ya está iniciado'):
+        with self.assertRaisesRegex(core.Invalid, 'ya está iniciado'):
             self.punch(who, 'break_start', local(7, 10, 5))
         self.assertEqual(self.count('attendance_events'), 2)
         self.punch(who, 'break_end', local(7, 10, 15))
@@ -149,9 +153,9 @@ class AttendanceTests(unittest.TestCase):
     def test_status_reports_state_last_confirmed_movement_and_next_action(self):
         ana = self.hire('Ana Caja')
         who = self.actor(ana, 'ana.caja')
-        with server.connect() as db:
-            self.assertEqual((attendance := server.attendance_status(db, ana))['next'], ['in'])
-            self.assertIsNone(attendance['last'])
+        with core.connect() as db:
+            self.assertEqual((first := attendance.attendance_status(db, ana))['next'], ['in'])
+            self.assertIsNone(first['last'])
         result = self.punch(who, 'in', local(7, 8, 3, 27))
         self.assertEqual((result['state'], result['next']), ('working', ['break_start', 'out']))
         self.assertEqual(result['last']['local'], '2026-12-07T08:03:27-06:00')
@@ -167,11 +171,11 @@ class AttendanceTests(unittest.TestCase):
         self.assertEqual(retry['movement'], first['movement'])
         self.assertEqual(retry['movement']['local'], '2026-12-07T08:00:00-06:00')
         self.assertEqual(self.count('attendance_events'), 1)
-        with self.assertRaisesRegex(server.Invalid, 'ya se usó'):
+        with self.assertRaisesRegex(core.Invalid, 'ya se usó'):
             self.punch(who, 'out', local(7, 8, 9), 'solicitud-estable-1')
-        with self.assertRaisesRegex(server.Invalid, 'ya se usó'):
+        with self.assertRaisesRegex(core.Invalid, 'ya se usó'):
             self.punch(self.actor(luis, 'luis.caja'), 'in', local(7, 8, 9), 'solicitud-estable-1')
-        with self.assertRaisesRegex(server.Invalid, 'identificador'):
+        with self.assertRaisesRegex(core.Invalid, 'identificador'):
             self.punch(who, 'out', local(7, 9, 0), 'corto')
         self.assertEqual(self.count('attendance_events'), 1)
 
@@ -180,7 +184,7 @@ class AttendanceTests(unittest.TestCase):
         who = self.actor(ana, 'ana.caja')
         self.punch(who, 'in', local(7, 8, 0))
         self.assertEqual(self.punch(who, 'break_start', local(7, 8, 0))['state'], 'break')
-        with self.assertRaisesRegex(server.Invalid, 'posterior a esta hora'):
+        with self.assertRaisesRegex(core.Invalid, 'posterior a esta hora'):
             self.punch(who, 'break_end', local(7, 7, 59))
 
     # -- hora del servidor y hora manual ------------------------------------- #
@@ -192,11 +196,11 @@ class AttendanceTests(unittest.TestCase):
         manual = self.punch(ADMIN, 'in', local(7, 9, 0), employee=luis, at='2026-12-07T07:45')['movement']
         self.assertEqual(manual['local'], '2026-12-07T07:45:00-06:00')
         self.assertEqual(manual['at'], '2026-12-07T13:45:00+00:00')
-        with self.assertRaisesRegex(server.Invalid, 'futuro'):
+        with self.assertRaisesRegex(core.Invalid, 'futuro'):
             self.punch(ADMIN, 'break_start', local(7, 9, 0), employee=luis, at='2026-12-07T10:00')
-        with self.assertRaisesRegex(server.Invalid, 'posterior a esta hora'):
+        with self.assertRaisesRegex(core.Invalid, 'posterior a esta hora'):
             self.punch(ADMIN, 'break_start', local(7, 9, 0), employee=luis, at='2026-12-07T07:00')
-        with server.connect() as db:
+        with core.connect() as db:
             rows = db.execute('SELECT employee_id,manual,captured_by,captured_by_employee FROM attendance_events ORDER BY id').fetchall()
         self.assertEqual(rows, [(ana, 0, 'ana.caja', ana), (luis, 1, 'admin', None)])
 
@@ -204,7 +208,7 @@ class AttendanceTests(unittest.TestCase):
         luis = self.hire('Luis Producción', 'produccion')
         boss = self.hire('Jefa Admin', 'admin')
         self.punch(self.actor(boss, 'jefa.admin', 'admin'), 'in', local(7, 6, 0), employee=luis)
-        with server.connect() as db:
+        with core.connect() as db:
             self.assertEqual(db.execute('SELECT employee_id,captured_by,captured_by_employee FROM attendance_events').fetchone(),
                              (luis, 'jefa.admin', boss))
 
@@ -214,17 +218,17 @@ class AttendanceTests(unittest.TestCase):
         who = self.actor(ana, 'ana.caja')
         self.punch(who, 'in', local(7, 8, 3))
         out = self.punch(who, 'out', local(7, 16, 7))['movement']
-        with self.assertRaisesRegex(server.Invalid, 'motivo'):
+        with self.assertRaisesRegex(core.Invalid, 'motivo'):
             self.correct(ADMIN, event=out['id'], at='2026-12-07T16:00', reason=' ')
-        with self.assertRaises(server.Invalid):
+        with self.assertRaises(core.Invalid):
             self.correct(ADMIN, event=out['id'], at='2026-12-07T07:00', reason='Antes de la entrada')
-        with self.assertRaises(server.Forbidden):
+        with self.assertRaises(core.Forbidden):
             self.correct(self.actor(ana, 'ana.caja'), event=out['id'], at='2026-12-07T16:00', reason='Me quedé más')
         self.assertEqual(self.count('attendance_corrections'), 0)
         boss = self.actor(self.hire('Jefa Admin', 'admin'), 'jefa.admin', 'admin')
         status = self.correct(boss, event=out['id'], at='2026-12-07T15:30', reason='Salió antes; olvidó checar')
         self.assertEqual(status['last']['local'], '2026-12-07T15:30:00-06:00')
-        with server.connect() as db:
+        with core.connect() as db:
             self.assertEqual(db.execute('SELECT at FROM attendance_events WHERE id=?', (out['id'],)).fetchone()[0], out['at'])
             correction = db.execute('SELECT old_at,new_at,reason,corrected_by,corrected_at FROM attendance_corrections').fetchone()
         self.assertEqual(correction, (out['at'], '2026-12-07T21:30:00+00:00', 'Salió antes; olvidó checar',
@@ -241,7 +245,7 @@ class AttendanceTests(unittest.TestCase):
         who = self.actor(ana, 'ana.caja')
         self.punch(who, 'in', local(7, 8, 0))
         self.assertTrue(self.day('2026-12-08', now=local(8, 9, 0))['review'][0]['open'])
-        with self.assertRaisesRegex(server.Invalid, 'jornada abierta'):
+        with self.assertRaisesRegex(core.Invalid, 'jornada abierta'):
             self.punch(who, 'in', local(8, 8, 0))
         self.punch(ADMIN, 'out', local(8, 9, 0), employee=ana, at='2026-12-07T16:00')
         self.punch(who, 'in', local(8, 9, 30))
@@ -251,7 +255,7 @@ class AttendanceTests(unittest.TestCase):
         ana = self.hire('Ana Caja')
         event = self.punch(self.actor(ana, 'ana.caja'), 'in', local(7, 8, 0))['movement']
         self.correct(ADMIN, event=event['id'], at='2026-12-07T07:55', reason='Llegó antes')
-        with server.connect() as db:
+        with core.connect() as db:
             for statement in ('UPDATE attendance_events SET at=at', 'DELETE FROM attendance_events',
                               'UPDATE attendance_corrections SET reason=reason', 'DELETE FROM attendance_corrections'):
                 with self.subTest(statement=statement), self.assertRaises(sqlite3.IntegrityError):
@@ -275,14 +279,14 @@ class AttendanceTests(unittest.TestCase):
                 with error:
                     return error.code, json.load(error)
 
-        self.assertEqual(call(admin, 'login', dict(role='admin', password=server.CREDENTIALS['admin']))[0], 200)
+        self.assertEqual(call(admin, 'login', dict(role='admin', password=core.CREDENTIALS['admin']))[0], 200)
         ids = {}
         for name, username in [('Ana Caja', 'ana.http'), ('Luis Caja', 'luis.http')]:
             hired = call(admin, 'staff', dict(action='hire', name=name, role='caja', username=username, password='clave-de-prueba-12'))[1]
             ids[username] = next(e['id'] for e in hired['employees'] if e['username'] == username)
             self.assertEqual(call({'ana.http': ana, 'luis.http': luis}[username], 'login',
                                   dict(role=username, password='clave-de-prueba-12'))[0], 200)
-        call(shared, 'login', dict(role='caja', password=server.CREDENTIALS['caja']))
+        call(shared, 'login', dict(role='caja', password=core.CREDENTIALS['caja']))
         ana_id, luis_id = ids['ana.http'], ids['luis.http']
 
         with self.at(local(7, 8, 3)):
@@ -313,7 +317,7 @@ class AttendanceTests(unittest.TestCase):
 
     def test_migration_adds_only_new_tables_and_keeps_existing_staff_data(self):
         legacy = Path(self.tmp.name) / 'legacy.sqlite3'
-        old_schema = server.SCHEMA.split('-- Asistencia diaria')[0]
+        old_schema = database.SCHEMA.split('-- Asistencia diaria')[0]
         with sqlite3.connect(legacy) as db:
             db.executescript(old_schema)
             db.execute("INSERT INTO employees(id,name,role,username) VALUES(1,'Ana Caja','caja','ana.caja'),(2,'Luis Producción','produccion',NULL)")
@@ -321,12 +325,12 @@ class AttendanceTests(unittest.TestCase):
             db.execute("INSERT INTO payroll(employee_id,starts,ends,gross_cents,deductions_cents,paid_at) VALUES(1,'2026-12-01','2026-12-07',100005,20004,'2026-12-08T09:00:00')")
             before = {t: self.table_columns(db, t) for t in ('employees', 'shifts', 'payroll')}
             self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'attendance%'").fetchone()[0], 0)
-        server.DB = legacy
-        server.initialize()
-        server.initialize()  # idempotente
-        with server.connect() as db:
+        core.DB = legacy
+        database.initialize()
+        database.initialize()  # idempotente
+        with core.connect() as db:
             self.assertEqual(before, {t: self.table_columns(db, t) for t in before})
-            records = server.staff_records(db)
+            records = staff.staff_records(db)
             self.assertEqual([e['name'] for e in records['employees']], ['Ana Caja', 'Luis Producción'])
             self.assertEqual((records['shifts'][0]['starts'], records['shifts'][0]['ends']), ('2026-12-07T22:00', '2026-12-08T06:00'))
             self.assertEqual((records['payroll'][0]['gross_cents'], records['payroll'][0]['deductions_cents'],
@@ -337,11 +341,11 @@ class AttendanceTests(unittest.TestCase):
         row = self.day('2026-12-07')['rows'][0]
         self.assertEqual((row['employee']['name'], row['workedSeconds'], row['shift']['starts']),
                          ('Luis Producción', 8 * 3600, '2026-12-07T22:00'))
-        with server.connect() as db:
-            self.assertEqual(server.staff_records(db)['payroll'][0]['gross_cents'], 100005)
+        with core.connect() as db:
+            self.assertEqual(staff.staff_records(db)['payroll'][0]['gross_cents'], 100005)
 
     def test_fresh_database_has_attendance_tables(self):
-        with server.connect() as db:
+        with core.connect() as db:
             names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertLessEqual({'attendance_events', 'attendance_corrections', 'employees', 'shifts', 'payroll'}, names)
 

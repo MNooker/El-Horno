@@ -106,7 +106,7 @@ def isolation(base: str, keys: dict[str, str], pw_ctx) -> None:
         assert not {"phone", "name", "note"} & o.keys(), f"oferta con datos personales: {o}"
     denied = caja.request.post(f"{base}/api/action", data={"action": "price", "id": "p0", "value": 1})
     assert denied.status == 400, "caja pudo cambiar precios"
-    for path in ("/server.py", "/data/accesos.json", "/assets/..%2fserver.py"):
+    for path in ("/server.py", "/core.py", "/cash.py", "/orders.py", "/data/accesos.json", "/assets/..%2fserver.py"):
         req = urllib.request.Request(base + path, method="HEAD")
         try:
             urllib.request.urlopen(req)

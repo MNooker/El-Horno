@@ -11,6 +11,9 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 from zoneinfo import ZoneInfo
 
+import cash
+import core
+import database
 import server
 
 TZ = ZoneInfo('America/Chihuahua')
@@ -26,11 +29,11 @@ def ms(day, hour=12, minute=0):
 class CashTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        server.DB = Path(self.tmp.name) / 'test.sqlite3'
-        server.initialize()
+        core.DB = Path(self.tmp.name) / 'test.sqlite3'
+        database.initialize()
         self.addCleanup(self.tmp.cleanup)
         self.clock = ms(8, 20)
-        patcher = patch.object(server, 'now_ms', lambda: self.clock)
+        patcher = patch.object(core, 'now_ms', lambda: self.clock)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -38,22 +41,22 @@ class CashTests(unittest.TestCase):
     def sale(self, order_id, typ, pay, total, at=None, **extra):
         o = dict(id=order_id, type=typ, status='done', pay=pay, total=total, paid=True, at=at or ms(8, 10),
                  completedAt=at or ms(8, 10)) | extra
-        with server.connect() as db:
+        with core.connect() as db:
             db.execute('INSERT INTO orders VALUES(?,?)', (order_id, json.dumps(o)))
 
     def view(self, actor=CAJA, **data):
-        with server.connect() as db:
-            return server.cash_view(db, data, actor)
+        with core.connect() as db:
+            return cash.cash_view(db, data, actor)
 
     def close(self, actor=CAJA, **data):
-        with server.connect() as db:
+        with core.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            return server.cash_action(db, dict(action='close', windowEnd=self.clock) | data, actor)
+            return cash.cash_action(db, dict(action='close', windowEnd=self.clock) | data, actor)
 
     def verify(self, closing, orders, actor=ADMIN):
-        with server.connect() as db:
+        with core.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            return server.cash_action(db, dict(action='verify', closing=closing, orders=orders), actor)
+            return cash.cash_action(db, dict(action='verify', closing=closing, orders=orders), actor)
 
     def closed_with_card_and_transfers(self):
         self.sale('EH-1', 'pos', 'cash', 50.00)
@@ -97,7 +100,7 @@ class CashTests(unittest.TestCase):
 
     def test_a_difference_needs_a_reason_and_a_rejected_closing_stores_nothing(self):
         self.sale('EH-1', 'pos', 'cash', 50.00)
-        with self.assertRaisesRegex(server.Invalid, 'motivo'):
+        with self.assertRaisesRegex(core.Invalid, 'motivo'):
             self.close(float=100.00, counted=148.00, requestId='req-00000001')
         self.assertEqual(self.view(float=100.00)['cashSalesCents'], 5000)    # la ventana sigue abierta
         exact = self.close(float=100.00, counted=150.00, requestId='req-00000002')    # sin diferencia no pide motivo
@@ -109,13 +112,13 @@ class CashTests(unittest.TestCase):
         self.clock = ms(8, 22)
         again = self.close(float=100.00, counted=150.00, requestId='req-00000001')
         self.assertEqual((again['id'], again['replayed'], again['windowEnd']), (first['id'], True, first['windowEnd']))
-        with server.connect() as db:
+        with core.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM cash_closings').fetchone()[0], 1)
-        with self.assertRaisesRegex(server.Invalid, 'ya se usó'):
+        with self.assertRaisesRegex(core.Invalid, 'ya se usó'):
             self.close(float=100.00, counted=151.00, note='otro conteo', requestId='req-00000001')
 
     def test_closing_without_an_operation_id_is_refused(self):
-        with self.assertRaisesRegex(server.Invalid, 'identificador'):
+        with self.assertRaisesRegex(core.Invalid, 'identificador'):
             self.close(float=0, counted=0)
 
     # -- revisión del PR: ventana del corte ------------------------------------ #
@@ -130,30 +133,30 @@ class CashTests(unittest.TestCase):
         seen = self.view(float=0)['windowEnd']
         self.clock = ms(8, 20, 5)
         self.sale('EH-2', 'pos', 'cash', 85.00, at=ms(8, 20, 3))
-        with self.assertRaisesRegex(server.Invalid, 'ventas nuevas'):
+        with self.assertRaisesRegex(core.Invalid, 'ventas nuevas'):
             self.close(float=0, counted=50.00, requestId='req-00000001', windowEnd=seen)
-        with server.connect() as db:
+        with core.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM cash_closings').fetchone()[0], 0)
         fresh = self.view(float=0)
         closed = self.close(float=0, counted=135.00, requestId='req-00000002', windowEnd=fresh['windowEnd'])
         self.assertEqual(closed['differenceCents'], 0)
 
     def test_closing_must_say_which_cut_was_seen(self):
-        with self.assertRaisesRegex(server.Invalid, 'Actualiza'):
-            with server.connect() as db:
+        with self.assertRaisesRegex(core.Invalid, 'Actualiza'):
+            with core.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
-                server.cash_action(db, dict(action='close', float=0, counted=0, requestId='req-00000001'), CAJA)
+                cash.cash_action(db, dict(action='close', float=0, counted=0, requestId='req-00000001'), CAJA)
 
     def test_a_clock_behind_the_last_cut_blocks_closing_but_not_reading_the_history(self):
         self.sale('EH-1', 'pos', 'cash', 50.00)
         self.close(float=0, counted=50.00, requestId='req-00000001')
         self.clock = ms(8, 19)
         self.assertEqual(len(self.view(actor=ADMIN)['closings']), 1)
-        with self.assertRaisesRegex(server.Invalid, 'reloj'):
+        with self.assertRaisesRegex(core.Invalid, 'reloj'):
             self.close(float=0, counted=0, requestId='req-00000002')
 
     def test_cents_rounds_instead_of_truncating(self):
-        self.assertEqual((server.cents(19.999999999999996), server.cents(150.5), server.cents(0.29)), (2000, 15050, 29))
+        self.assertEqual((cash.cents(19.999999999999996), cash.cents(150.5), cash.cents(0.29)), (2000, 15050, 29))
 
     # -- seam 3: conciliación -------------------------------------------------- #
     def test_card_and_transfer_sales_are_verified_one_by_one_and_the_rest_stays_pending(self):
@@ -173,9 +176,9 @@ class CashTests(unittest.TestCase):
     def test_verifying_cash_unknown_or_malformed_ids_is_refused_without_verifying_the_others(self):
         closing = self.closed_with_card_and_transfers()
         for bad in ('EH-1', 'EH-404', 7, ['EH-7']):
-            with self.assertRaisesRegex(server.Invalid, 'no es una venta con tarjeta o transferencia'):
+            with self.assertRaisesRegex(core.Invalid, 'no es una venta con tarjeta o transferencia'):
                 self.verify(closing, ['EH-7', bad])
-        with self.assertRaisesRegex(server.Invalid, 'Corte no encontrado'):
+        with self.assertRaisesRegex(core.Invalid, 'Corte no encontrado'):
             self.verify(closing + 1, ['EH-7'])
         self.assertEqual(self.view(actor=ADMIN, closing=closing)['verified'], [])
 
@@ -200,21 +203,21 @@ class CashTests(unittest.TestCase):
         self.assertEqual(self.view(actor=CAJA)['floatCents'], 0)         # caja ve su corte abierto
         self.close(actor=ADMIN, float=0, counted=0, requestId='req-00000002')   # Administración también puede cerrar
         self.clock = ms(8, 22)
-        with self.assertRaises(server.Forbidden):
+        with self.assertRaises(core.Forbidden):
             self.verify(closing, ['EH-7'], actor=CAJA)
-        with self.assertRaises(server.Forbidden):
+        with self.assertRaises(core.Forbidden):
             self.view(actor=CAJA, closing=closing)
         for call in (lambda: self.view(actor=RIDER), lambda: self.view(actor=RIDER, closing=closing),
                      lambda: self.close(actor=RIDER, float=0, counted=0, requestId='req-00000003'),
                      lambda: self.verify(closing, ['EH-7'], actor=RIDER)):
-            with self.assertRaises(server.Forbidden):
+            with self.assertRaises(core.Forbidden):
                 call()
         self.assertEqual(self.view(actor=ADMIN, closing=closing)['verified'], [])
 
     def test_closings_and_verifications_are_append_only(self):
         closing = self.closed_with_card_and_transfers()
         self.verify(closing, ['EH-7'])
-        with server.connect() as db:
+        with core.connect() as db:
             for sql in ('UPDATE cash_closings SET counted_cents=0', 'DELETE FROM cash_closings',
                         "UPDATE cash_verifications SET verified_by='x'", 'DELETE FROM cash_verifications'):
                 with self.assertRaises(sqlite3.IntegrityError, msg=sql):
@@ -224,8 +227,8 @@ class CashTests(unittest.TestCase):
 class CashHttpTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        server.DB = Path(self.tmp.name) / 'test.sqlite3'
-        server.initialize()
+        core.DB = Path(self.tmp.name) / 'test.sqlite3'
+        database.initialize()
         self.addCleanup(self.tmp.cleanup)
         http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
         threading.Thread(target=http.serve_forever, daemon=True).start()
@@ -243,7 +246,7 @@ class CashHttpTests(unittest.TestCase):
                 return error.code, json.load(error)
 
     def login(self, profile):
-        self.assertEqual(self.call('/api/login', dict(role=profile, password=server.CREDENTIALS[profile]))[0], 200)
+        self.assertEqual(self.call('/api/login', dict(role=profile, password=core.CREDENTIALS[profile]))[0], 200)
 
     def test_cash_endpoint_enforces_session_roles_validation_and_idempotency(self):
         self.assertEqual(self.call('/api/cash?float=0')[0], 401)
