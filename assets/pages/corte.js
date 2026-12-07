@@ -12,6 +12,9 @@ const CashCut = (() => {
   // Importes del formulario en centavos enteros: nada de float en la cuenta; el servidor vuelve a calcular todo.
   const toCents = text => { const m = /^(\d{1,6})(?:\.(\d{1,2}))?$/.exec(text.trim()); return m ? Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0')) : null; };
   const diffText = cents => cents === 0 ? 'Cuadra' : cents > 0 ? `Sobran ${money(cents)}` : `Faltan ${money(-cents)}`;
+  // Un aviso de espera solo aparece si la operación tarda más de 100 ms: sin parpadeos.
+  const later = text => { const timer = setTimeout(() => say(text), 100); return () => clearTimeout(timer); };
+  const field = (name, text, hint, numeric) => `<div class="cash-field"><label>${text}${hint ? ` <span class="cash-hint">${hint}</span>` : ''}<input name="${name}" ${numeric ? 'inputmode="decimal" ' : 'maxlength="200" '}autocomplete="off" value="${esc(keep[name])}" aria-describedby="cash-err-${name} cash-readout"></label><p class="field-error" id="cash-err-${name}" data-cash-error="${name}"></p></div>`;
   const stamp = iso => esc(`${iso.slice(8, 10)}/${iso.slice(5, 7)} ${iso.slice(11, 16)}`);
   const since = ms => ms ? new Date(ms).toLocaleString('es-MX', {timeZone: 'America/Chihuahua', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}) : '';
 
@@ -23,11 +26,11 @@ const CashCut = (() => {
       <div class="tw" tabindex="0" role="region" aria-label="Ventas del corte por método de pago"><table><thead><tr><th scope="col">Método</th><th scope="col">Ventas</th><th scope="col">Importe</th></tr></thead><tbody>${methods}</tbody></table></div>
       ${view.courierCashCents ? `<p class="muted">De ese efectivo, ${money(view.courierCashCents)} lo cobraron repartidores a domicilio: no está en el cajón y no cuenta en el esperado.</p>` : ''}
       <form class="att-capture" data-cash-form novalidate>
-        <label>Fondo inicial en caja ($)<input name="float" inputmode="decimal" autocomplete="off" required pattern="[0-9]+(\\.[0-9]{1,2})?" value="${esc(keep.float)}" aria-describedby="cash-readout"></label>
-        <label>Efectivo contado ($)<input name="counted" inputmode="decimal" autocomplete="off" required pattern="[0-9]+(\\.[0-9]{1,2})?" value="${esc(keep.counted)}" aria-describedby="cash-readout"></label>
-        <label>Motivo de la diferencia<input name="note" maxlength="200" autocomplete="off" value="${esc(keep.note)}" aria-describedby="cash-readout"></label>
+        ${field('float', 'Fondo inicial en caja ($)', '(obligatorio)', true)}
+        ${field('counted', 'Efectivo contado ($)', '(obligatorio)', true)}
+        ${field('note', 'Motivo de la diferencia', '(obligatorio si hay diferencia)', false)}
         <p class="cash-readout" id="cash-readout" aria-live="polite" data-cash-readout></p>
-        <button class="btn" type="submit" data-cash-close disabled>Cerrar corte</button></form></section>`;
+        <button class="btn" type="submit" data-cash-close>Cerrar corte</button></form></section>`;
   }
 
   function history() {
@@ -38,7 +41,7 @@ const CashCut = (() => {
       <td><button class="btn ghost sm" type="button" data-cash-open="${c.id}" aria-label="Ver y conciliar el corte ${c.id}">Ver y conciliar</button></td></tr>`).join('');
     return `<section aria-labelledby="cash-history-title"><h2 id="cash-history-title">Cortes cerrados</h2>
       ${rows ? `<div class="tw" tabindex="0" role="region" aria-label="Cortes cerrados"><table><thead><tr><th scope="col">Corte</th><th scope="col">Cerrado</th><th scope="col">Esperado</th><th scope="col">Contado</th><th scope="col">Diferencia</th><th scope="col">Tarjeta y transferencia</th><th scope="col"><span class="sr-only">Acciones</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
-        : '<p class="muted">Aún no hay cortes cerrados. El primero aparecerá aquí.</p>'}</section>`;
+        : '<p class="muted">Aún no hay cortes cerrados. Cierra el primero con el formulario de arriba.</p>'}</section>`;
   }
 
   function reconciliation() {
@@ -61,29 +64,38 @@ const CashCut = (() => {
     paint();
   }
 
-  // Lectura en vivo: esperado y diferencia se calculan en centavos enteros solo para mostrarlos.
+  const difference = form => {
+    const float = toCents(form.elements.float.value), counted = toCents(form.elements.counted.value);
+    return float === null || counted === null ? null : counted - (float + view.cashSalesCents);
+  };
+
+  // Errores por campo: aparecen al salir del campo o al enviar, y se limpian al volver a él.
+  function problem(form, name) {
+    const value = form.elements[name].value;
+    if (name === 'note') { const diff = difference(form); return diff !== null && diff !== 0 && value.trim().length < 3 ? 'Escribe el motivo de la diferencia.' : ''; }
+    if (!value.trim()) return name === 'float' ? 'Escribe el fondo inicial; si no había, escribe 0.' : 'Escribe el efectivo contado.';
+    return toCents(value) === null ? 'Escribe un importe con hasta 2 decimales, por ejemplo 150.50.' : '';
+  }
+  function flag(form, name, message) {
+    form.querySelector(`[data-cash-error="${name}"]`).textContent = message;
+    form.elements[name].setAttribute('aria-invalid', String(!!message));
+  }
+
+  // Lectura en vivo (solo informa): el esperado y la diferencia se calculan en centavos enteros para mostrarlos.
   function paint() {
     const form = root.querySelector('[data-cash-form]');
     if (!form) return;
-    const float = toCents(form.elements.float.value), counted = toCents(form.elements.counted.value), note = form.elements.note.value.trim();
-    const readout = form.querySelector('[data-cash-readout]');
     keep = {float: form.elements.float.value, counted: form.elements.counted.value, note: form.elements.note.value};
-    let needNote = false, text = 'Escribe el fondo inicial (0 si no había).', ready = false;
+    const float = toCents(keep.float), counted = toCents(keep.counted), diff = difference(form);
+    let text = 'Escribe el fondo inicial para ver el esperado en caja.';
     if (float !== null) {
       const expected = float + view.cashSalesCents;
       text = `Esperado en caja: ${money(expected)} (fondo ${money(float)} + ventas en efectivo ${money(view.cashSalesCents)}).`;
-      if (counted === null) text += ' Escribe el efectivo contado.';
-      else {
-        const diff = counted - expected;
-        needNote = diff !== 0;
-        text += ` ${diffText(diff)}.`;
-        ready = !needNote || note.length >= 3;
-        if (!ready) text += ' Escribe el motivo de la diferencia.';
-      }
+      if (counted !== null) text += ` ${diffText(counted - expected)}.`;
     }
-    form.elements.note.required = needNote;
-    readout.textContent = text;
-    form.querySelector('[data-cash-close]').disabled = busy || !ready;
+    form.elements.note.setAttribute('aria-required', String(diff !== null && diff !== 0));
+    form.querySelector('[data-cash-readout]').textContent = text;
+    form.querySelector('[data-cash-close]').disabled = busy;
   }
 
   // «Marcar como verificadas» solo se habilita con al menos una venta elegida.
@@ -93,21 +105,23 @@ const CashCut = (() => {
   }
 
   async function load(message = '') {
-    say('Cargando corte…');
+    const done = later('Cargando corte…');
     try { view = await request('cash'); render(); say(message); }
     catch (error) { render(); say(error.message, true); }
+    finally { done(); }
   }
 
   async function act(work) {
     if (busy) return false;
-    busy = true; say('Procesando…');
+    busy = true; say('');  // no dejar el aviso de la acción anterior
+    const done = later('Procesando…');
     root.querySelectorAll('button').forEach(b => { b.disabled = true; });
     try { await work(); if (status().textContent === 'Procesando…') say(''); return true; }
     catch (error) {
       if (!NETWORK.includes(error.kind)) closeId = null;  // en fallos de red se conserva el mismo requestId
-      say(error.message + (NETWORK.includes(error.kind) ? ' Revisa el corte antes de reintentar.' : ''), true);
+      say(error.message, true);
       return false;
-    } finally { busy = false; root.querySelectorAll('button').forEach(b => { b.disabled = false; }); paint(); syncVerify(); }
+    } finally { done(); busy = false; root.querySelectorAll('button').forEach(b => { b.disabled = false; }); paint(); syncVerify(); }
   }
 
   async function closeCut(form) {
@@ -121,7 +135,7 @@ const CashCut = (() => {
     closeId ??= newId();
     let closed = null;
     const ok = await act(async () => { closed = await request('cash', {action: 'close', float: float / 100, counted: counted / 100, note, requestId: closeId}); });
-    if (!ok) { if (closeId === null) await load().then(() => say(status().textContent, true)); return; }
+    if (!ok) { if (closeId === null) { const why = status().textContent; await load(why); say(why, true); } return; }
     closeId = null; closeKey = ''; keep = {float: '', counted: '', note: ''};
     const result = closed.replayed ? `Ese corte ya estaba cerrado (corte ${closed.id}); se conservó el original.` : `Corte ${closed.id} cerrado: ${diffText(closed.differenceCents)}.`;
     try { view = await request('cash'); render(); say(result, true); }  // un fallo del refresco no revierte el cierre
@@ -147,11 +161,21 @@ const CashCut = (() => {
 
   function init(container) {
     root = container;
-    root.addEventListener('input', event => { if (event.target.closest('[data-cash-form]')) paint(); });
+    root.addEventListener('input', event => {
+      const form = event.target.closest('[data-cash-form]');
+      if (form) { flag(form, event.target.name, ''); paint(); }
+    });
+    root.addEventListener('focusin', event => { const form = event.target.closest('[data-cash-form]'); if (form && event.target.name) flag(form, event.target.name, ''); });
+    root.addEventListener('focusout', event => { const form = event.target.closest('[data-cash-form]'); if (form && event.target.name) flag(form, event.target.name, problem(form, event.target.name)); });
     root.addEventListener('change', event => { if (event.target.closest('[data-cash-verify-form]')) syncVerify(); });
     root.addEventListener('submit', event => {
       event.preventDefault();
-      if (event.target.matches('[data-cash-form]')) closeCut(event.target);
+      if (event.target.matches('[data-cash-form]')) {
+        const form = event.target, found = ['float', 'counted', 'note'].map(name => [name, problem(form, name)]).filter(([, message]) => message);
+        if (found.length) form.elements[found[0][0]].focus();  // primero el foco (que limpia el error del campo) y luego los mensajes
+        found.forEach(([name, message]) => flag(form, name, message));
+        if (!found.length) closeCut(form);
+      }
       else if (event.target.matches('[data-cash-verify-form]')) verify(event.target);
     });
     root.addEventListener('click', event => {
