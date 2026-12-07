@@ -48,7 +48,7 @@ class CashTests(unittest.TestCase):
     def close(self, actor=CAJA, **data):
         with server.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            return server.cash_action(db, dict(action='close') | data, actor)
+            return server.cash_action(db, dict(action='close', windowEnd=self.clock) | data, actor)
 
     def verify(self, closing, orders, actor=ADMIN):
         with server.connect() as db:
@@ -117,6 +117,43 @@ class CashTests(unittest.TestCase):
     def test_closing_without_an_operation_id_is_refused(self):
         with self.assertRaisesRegex(server.Invalid, 'identificador'):
             self.close(float=0, counted=0)
+
+    # -- revisión del PR: ventana del corte ------------------------------------ #
+    def test_the_first_cut_starts_at_local_midnight_not_at_the_beginning_of_time(self):
+        self.sale('EH-0', 'pos', 'cash', 999.00, at=ms(7, 12))     # historial anterior: no es del cajón de hoy
+        self.sale('EH-1', 'pos', 'cash', 50.00)
+        view = self.view(float=0)
+        self.assertEqual((view['windowStart'], view['cashSalesCents']), (ms(8, 0), 5000))
+
+    def test_closing_is_refused_when_sales_arrived_after_the_cut_the_person_saw(self):
+        self.sale('EH-1', 'pos', 'cash', 50.00)
+        seen = self.view(float=0)['windowEnd']
+        self.clock = ms(8, 20, 5)
+        self.sale('EH-2', 'pos', 'cash', 85.00, at=ms(8, 20, 3))
+        with self.assertRaisesRegex(server.Invalid, 'ventas nuevas'):
+            self.close(float=0, counted=50.00, requestId='req-00000001', windowEnd=seen)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM cash_closings').fetchone()[0], 0)
+        fresh = self.view(float=0)
+        closed = self.close(float=0, counted=135.00, requestId='req-00000002', windowEnd=fresh['windowEnd'])
+        self.assertEqual(closed['differenceCents'], 0)
+
+    def test_closing_must_say_which_cut_was_seen(self):
+        with self.assertRaisesRegex(server.Invalid, 'Actualiza'):
+            with server.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                server.cash_action(db, dict(action='close', float=0, counted=0, requestId='req-00000001'), CAJA)
+
+    def test_a_clock_behind_the_last_cut_blocks_closing_but_not_reading_the_history(self):
+        self.sale('EH-1', 'pos', 'cash', 50.00)
+        self.close(float=0, counted=50.00, requestId='req-00000001')
+        self.clock = ms(8, 19)
+        self.assertEqual(len(self.view(actor=ADMIN)['closings']), 1)
+        with self.assertRaisesRegex(server.Invalid, 'reloj'):
+            self.close(float=0, counted=0, requestId='req-00000002')
+
+    def test_cents_rounds_instead_of_truncating(self):
+        self.assertEqual((server.cents(19.999999999999996), server.cents(150.5), server.cents(0.29)), (2000, 15050, 29))
 
     # -- seam 3: conciliación -------------------------------------------------- #
     def test_card_and_transfer_sales_are_verified_one_by_one_and_the_rest_stays_pending(self):
@@ -215,7 +252,7 @@ class CashHttpTests(unittest.TestCase):
         status, view = self.call('/api/cash?float=100.00')
         self.assertEqual((status, view['expectedCents']), (200, 10000))
         self.assertEqual(self.call('/api/cash?float=abc')[0], 400)
-        close = dict(action='close', float=100.00, counted=100.00, requestId='http-req-0001')
+        close = dict(action='close', float=100.00, counted=100.00, requestId='http-req-0001', windowEnd=view['windowEnd'])
         status, closed = self.call('/api/cash', close)
         self.assertEqual((status, closed['replayed']), (200, False))
         self.assertEqual(self.call('/api/cash', close)[1]['id'], closed['id'])

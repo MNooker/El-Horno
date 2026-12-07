@@ -21,7 +21,7 @@ const CashCut = (() => {
   function open() {
     const methods = Object.entries(view.byMethod).map(([key, m]) => `<tr><th scope="row">${METHOD[key]}</th><td data-label="Ventas">${m.count}</td><td data-label="Importe">${money(m.cents)}</td></tr>`).join('');
     return `<section aria-labelledby="cash-open-title"><h2 id="cash-open-title">Corte abierto</h2>
-      <p class="muted">${view.windowStart ? `Ventas cobradas desde el último corte (${since(view.windowStart)}).` : 'Ventas cobradas desde el inicio: todavía no hay un corte anterior.'}
+      <p class="muted">${view.windowStart ? `Ventas cobradas ${view.closings.length ? 'desde el último corte' : 'desde las 00:00 de hoy; aún no hay un corte anterior'} (${since(view.windowStart)}).` : 'Ventas cobradas hoy.'}
         <button class="btn ghost sm" type="button" data-cash-refresh>Actualizar ventas</button></p>
       <div class="tw" tabindex="0" role="region" aria-label="Ventas del corte por método de pago"><table><thead><tr><th scope="col">Método</th><th scope="col">Ventas</th><th scope="col">Importe</th></tr></thead><tbody>${methods}</tbody></table></div>
       ${view.courierCashCents ? `<p class="muted">De ese efectivo, ${money(view.courierCashCents)} lo cobraron repartidores a domicilio: no está en el cajón y no cuenta en el esperado.</p>` : ''}
@@ -134,7 +134,7 @@ const CashCut = (() => {
     if (key !== closeKey) { closeId = null; closeKey = key; }
     closeId ??= newId();
     let closed = null;
-    const ok = await act(async () => { closed = await request('cash', {action: 'close', float: float / 100, counted: counted / 100, note, requestId: closeId}); });
+    const ok = await act(async () => { closed = await request('cash', {action: 'close', float: float / 100, counted: counted / 100, note, windowEnd: view.windowEnd, requestId: closeId}); });
     if (!ok) { if (closeId === null) { const why = status().textContent; await load(why); say(why, true); } return; }
     closeId = null; closeKey = ''; keep = {float: '', counted: '', note: ''};
     const result = closed.replayed ? `Ese corte ya estaba cerrado (corte ${closed.id}); se conservó el original.` : `Corte ${closed.id} cerrado: ${diffText(closed.differenceCents)}.`;

@@ -195,6 +195,8 @@ class PrepayrollTests(unittest.TestCase):
         again = self.approve('retry-0001')
         self.assertEqual((again['id'], again['replayed']), (first['id'], True))
         self.assertEqual(self.count('prepayrolls'), 1)
+        spaced = self.approve('retry-0001', starts=' 2026-12-01', ends='2026-12-07 ')    # misma operación con espacios sobrantes
+        self.assertEqual((spaced['id'], spaced['replayed']), (first['id'], True))
         with self.assertRaisesRegex(server.Invalid, 'otra operación'):
             self.approve('retry-0001', starts='2026-12-01', ends='2026-12-09')
         with self.assertRaisesRegex(server.Invalid, 'ya está aprobado'):

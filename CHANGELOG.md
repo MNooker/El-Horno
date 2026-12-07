@@ -4,6 +4,7 @@
 - Tablas nuevas `cash_closings` y `cash_verifications` (solo se agregan; pedidos, ventas y nómina no cambian). Son inmutables: no se actualizan ni se borran.
 - `/api/cash`: el servidor calcula con Decimal el efectivo esperado (fondo + ventas en efectivo de mostrador y recoger desde el último corte). El efectivo cobrado por repartidores se informa aparte y no entra al cajón; no hay devoluciones que restar porque solo se cancela antes de cobrar.
 - Cierre idempotente por `requestId`: una diferencia exige motivo y cada venta cuenta en un solo corte.
+- El primer corte arranca a las 00:00 locales de hoy (no en el historial). El cierre exige el `windowEnd` que la persona vio y se rechaza si hubo ventas nuevas; un reloj atrasado bloquea el cierre, no la consulta del historial.
 - Conciliación pedido por pedido de tarjeta y transferencias; lo no verificado queda pendiente. Caja y Administración cierran; solo Administración concilia y consulta cortes; reparto no tiene acceso.
 - Nueva pestaña «Corte de caja» en Administración (escritorio y móvil) con cálculo en vivo en centavos enteros y confirmación antes de cerrar.
 

@@ -845,7 +845,8 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
     require(len(request_id) >= 8, "Falta el identificador de la operación.")
     prior = db.execute("SELECT id,employee_id,starts,ends,detail FROM prepayrolls WHERE request_id=?", (request_id,)).fetchone()
     if prior:
-        require(prior[1:4] == (a["employee"], a.get("starts"), a.get("ends")), "Ese identificador ya se usó en otra operación.")
+        require(prior[1:4] == (a["employee"], staff_date(a.get("starts"), False), staff_date(a.get("ends"), False)),
+                "Ese identificador ya se usó en otra operación.")
         return json.loads(prior[4]) | {"approved": True, "id": prior[0], "replayed": True}
     view = prepayroll_view(db, a)
     require(not view["approved"], "Ese periodo ya está aprobado.")
@@ -862,7 +863,7 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
 
 def cents(amount: object) -> int:
     """Importe heredado (número JSON en pesos) a centavos enteros, sin float."""
-    return int(Decimal(str(amount)) * 100)
+    return int((Decimal(str(amount)) * 100).quantize(Decimal(1), ROUND_HALF_UP))
 
 
 def cash_reconciliation(db: sqlite3.Connection, closing: int) -> dict[str, Any]:
@@ -897,9 +898,12 @@ def cash_view(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) 
         for r in recent]}
 
 
-def cash_window(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]:
-    start, end = db.execute("SELECT COALESCE(MAX(window_end),0) FROM cash_closings").fetchone()[0], now_ms()
-    require(end > start, "El reloj del servidor quedó atrás del último corte.")
+def cash_window(db: sqlite3.Connection, a: dict[str, Any], end: int | None = None) -> dict[str, Any]:
+    """Ventana abierta: desde el último corte (o, si no hay ninguno, desde las 00:00 locales de hoy) hasta `end` (ahora)."""
+    end = now_ms() if end is None else end
+    last = db.execute("SELECT MAX(window_end) FROM cash_closings").fetchone()[0]
+    midnight = datetime.fromtimestamp(end / 1000, LOCAL_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    start = last if last is not None else max(0, int(midnight.timestamp() * 1000))  # shortcut: sin inicio elegible, con historial antiguo se elegiría
     sales = [{"id": o["id"], "type": o["type"], "pay": o["pay"], "totalCents": cents(o["total"])}
              for o in read(db)["orders"]
              if start <= o.get("completedAt", -1) < end and o["status"] == "done" and not o.get("demo")]
@@ -936,7 +940,12 @@ def cash_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]
     if prior:
         require(prior[1:3] == (float_cents, counted), "Ese identificador ya se usó en otra operación.")
         return json.loads(prior[3]) | {"id": prior[0], "replayed": True}
+    seen = integer(a.get("windowEnd"), 1, 2**53 - 1) if a.get("windowEnd") is not None else None
+    require(seen is not None, "Actualiza el corte antes de cerrarlo.")
     view = cash_window(db, a)
+    require(view["windowEnd"] > view["windowStart"], "El reloj del servidor quedó atrás del último corte.")
+    require(cash_window(db, a, seen)["sales"] == view["sales"],
+            "Hubo ventas nuevas mientras contabas. Revisa el esperado actualizado y vuelve a cerrar.")
     note = text(a.get("note"), 200)
     difference = counted - view["expectedCents"]
     require(difference == 0 or len(note) >= 3, "Escribe el motivo de la diferencia.")

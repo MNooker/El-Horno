@@ -457,8 +457,9 @@ def cash_flow(browser, make, base: str, keys: dict[str, str], data: str) -> None
     admin = make()
     send(admin, base, "login", role="admin", password=keys["admin"])
     # Se parte de un corte limpio: las compras de los flujos anteriores no deben mezclarse con este caso.
-    before = fetch(admin, base, "cash")[1]["cashSalesCents"]
-    assert send(admin, base, "cash", action="close", float=0, counted=before / 100, requestId="qa-baseline-0001")[0] == 200
+    seen = fetch(admin, base, "cash")[1]
+    assert send(admin, base, "cash", action="close", float=0, counted=seen["cashSalesCents"] / 100, windowEnd=seen["windowEnd"],
+                requestId="qa-baseline-0001")[0] == 200
     now = int(time.time() * 1000)
     sales = [("QA-C1", "pos", "cash", 50.0), ("QA-C2", "pickup", "cash", 20.5), ("QA-C3", "pos", "card", 120.5),
              ("QA-C4", "delivery", "transfer", 60.0), ("QA-C5", "delivery", "cash", 80.0)]
@@ -525,7 +526,7 @@ def cash_flow(browser, make, base: str, keys: dict[str, str], data: str) -> None
     expect(page.locator("[data-cash-status]")).to_have_text(f"Corte {row_id} conciliado.")
     expect(page.locator("[data-cash-rec]")).to_contain_text("Todas las ventas con tarjeta y transferencia de este corte están verificadas.")
     # Los cierres no se pueden modificar desde el navegador: reenviar el mismo requestId conserva el original.
-    again = send(admin, base, "cash", action="close", float=0, counted=before / 100, requestId="qa-baseline-0001")
+    again = send(admin, base, "cash", action="close", float=0, counted=seen["cashSalesCents"] / 100, windowEnd=seen["windowEnd"], requestId="qa-baseline-0001")
     assert again[0] == 200 and again[1]["replayed"] is True, again
     page.reload()
     expect(page.locator("#cash-open-title")).to_be_visible()  # la pestaña se conserva con #corte
