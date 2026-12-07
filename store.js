@@ -57,6 +57,8 @@ const DB={
   listeners.forEach(cb=>cb());return result;
  }
 };
+// Identificador de solicitud: getRandomValues existe también sin HTTPS (randomUUID no).
+const newId=()=>[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
 async function place(order){order.expectedPrices=Object.fromEntries(Object.keys(order.cart).map(id=>[id,state.products.find(p=>p.id===id).p]));return (await DB.action('place',{order})).id}
 const brand=()=>`<a class="brand" href="index.html"><span class="brand-mark"><img src="assets/logo.jpeg" alt=""></span><span>EL HORNO<small>PANADERÍA ARTESANAL</small></span></a>`;
 const photo = product => /^p(?:[0-9]|1[0-5])$/.test(product.id)
@@ -67,8 +69,9 @@ const STAFF_MODULES={
  'admin.html':{role:'admin',profile:'admin',label:'Administración'},
  'pos.html':{role:'caja',profile:'caja',label:'Caja'},
  'repartidor.html':{role:'repartidor',profile:'repartidor1',label:'Reparto'},
+ 'checador.html':{role:'*',profile:'individual',label:'Checador'},// cualquier cuenta individual
 };
-const staffCanOpen=(role,page)=>Boolean(Object.hasOwn(STAFF_MODULES,page)&&(role==='admin'||STAFF_MODULES[page].role===role));
+const staffCanOpen=(role,page)=>Boolean(role&&Object.hasOwn(STAFF_MODULES,page)&&(role==='admin'||STAFF_MODULES[page].role==='*'||STAFF_MODULES[page].role===role));
 const staffHome=role=>Object.keys(STAFF_MODULES).find(page=>STAFF_MODULES[page].role===role);
 async function signOut(){
  try{await request('logout',{});location.replace('personal.html')}

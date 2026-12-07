@@ -1,5 +1,5 @@
 DB.ready.then(()=>{
-hub('admin');Staff.init($('#staff-panel'));let tab={'#inventario':'inv','#personal':'staff'}[location.hash]||'ven',fl='act',limit=20,seen=null,fresh=new Set(),unread=0;const baseTitle=document.title;
+hub('admin');Staff.init($('#staff-panel'));Attendance.init($('#attendance-panel'));let tab={'#inventario':'inv','#personal':'staff','#asistencia':'asist'}[location.hash]||'ven',fl='act',limit=20,seen=null,fresh=new Set(),unread=0;const baseTitle=document.title;
 const act=o=>!['done','cancel'].includes(o.status);
 const SF=[['hero','Título principal'],['sub','Subtítulo'],['promo','Anuncio superior'],['addr','Dirección'],['phone','Teléfono'],['wa','WhatsApp (10 dígitos)'],['ig','Instagram'],['open','Abre (hora)','number'],['close','Cierra (hora)','number'],['fee','Costo de envío','number'],['freeFrom','Envío gratis desde','number'],['driverPay','Pago al repartidor','number']];
 function btns(o){if(!act(o)||o.status==='route')return'';const n={new:'Preparar',prep:'Marcar listo',ready:o.type==='pickup'?'Entregado':null}[o.status];
@@ -21,11 +21,12 @@ function alertNew(d){const ids=new Set(d.orders.map(o=>o.id));
  function R(){const d=DB.get(),low=d.products.filter(p=>p.s<10).length;alertNew(d);
  const today=new Date().toDateString(),completed=d.orders.filter(o=>o.status==='done'&&!o.demo&&new Date(o.completedAt||o.at).toDateString()===today),revenue=completed.reduce((a,o)=>a+o.total,0);
  $('#metrics').innerHTML=[['Ventas de hoy',$m(revenue),'Pedidos completados'],['Pedidos activos',d.orders.filter(act).length,'En preparación y entrega'],['Entregas en ruta',d.orders.filter(o=>o.status==='route').length,'Pedidos a domicilio'],['Existencias bajas',low,'Productos con menos de 10 piezas']].map(([a,b,c])=>`<div><small>${a}</small><b>${b}</b><small>${c}</small></div>`).join('');
- $('#tabs').innerHTML=[['ped',`Pedidos (${d.orders.filter(act).length})`],['inv','Inventario'+(low?' ⚠ '+low:'')],['staff','Personal'],['sit','Sitio web'],['ven','Ventas']].map(([k,t])=>`<button class="chip ${k===tab?'on':''}" data-t="${k}">${t}</button>`).join('');
+ $('#tabs').innerHTML=[['ped',`Pedidos (${d.orders.filter(act).length})`],['inv','Inventario'+(low?' ⚠ '+low:'')],['staff','Personal'],['asist','Asistencia'],['sit','Sitio web'],['ven','Ventas']].map(([k,t])=>`<button class="chip ${k===tab?'on':''}" data-t="${k}">${t}</button>`).join('');
  publicContact.show(tab==='sit');
  Staff.show(tab==='staff');
- $('#v').hidden=tab==='staff';
- if(tab==='staff')return;
+ Attendance.show(tab==='asist');
+ $('#v').hidden=tab==='staff'||tab==='asist';
+ if(tab==='staff'||tab==='asist')return;
  document.body.classList.toggle('inventory-open',tab==='inv');
  if(tab==='inv'){
    Inventory.mount($('#v'),d,catalogo);
@@ -36,7 +37,7 @@ const up=async(action,values)=>{await DB.action(action,values);R()};
 document.addEventListener('click',async e=>{const button=e.target.closest('button'),D=button?.dataset;if(!D)return;if(button.id==='export-sales')exportSales();
  if(button.id==='sound'){const on=localStorage.getItem('horno-sound')!=='on';localStorage.setItem('horno-sound',on?'on':'off');button.setAttribute('aria-pressed',String(on));button.textContent=on?'Sonido activado':'Sonido de avisos';if(on)beep()}
  if(D.more!==undefined){limit+=20;R()}
- if(D.t){tab=D.t;limit=20;history.replaceState(null,'',location.pathname+location.search+({inv:'#inventario',staff:'#personal'}[tab]||''));R()}if(D.fl){fl=D.fl;limit=20;R()}
+ if(D.t){tab=D.t;limit=20;history.replaceState(null,'',location.pathname+location.search+({inv:'#inventario',staff:'#personal',asist:'#asistencia'}[tab]||''));R()}if(D.fl){fl=D.fl;limit=20;R()}
  if(D.ad){const o=DB.get().orders.find(o=>o.id===D.ad),finish=o.status==='ready'&&o.type==='pickup';if(!finish||await ask({title:'Confirmar entrega y cobro',text:o.pay==='transfer'?'¿Verificaste el abono de la transferencia y entregaste el pedido?':'¿Confirmas que el pago fue recibido y el pedido se entregó?',confirm:'Sí, entregado'})!==null)up('progress',{id:D.ad,confirmPayment:finish})}
  if(D.as)up('assign',{id:D.as});
  if(D.cx){const reason=await ask({title:'Cancelar '+D.cx,text:'Las piezas regresan al inventario.',confirm:'Cancelar pedido',reason:'Motivo de la cancelación'});if(reason!==null)up('cancel',{id:D.cx,reason})}
