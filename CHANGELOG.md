@@ -1,5 +1,10 @@
 # Cambios
 
+## Dominio y correo de contacto
+- Los ejemplos de `deploy/` (Caddy y nginx) y el README usan `tienda.elhornopanaderia.com.mx`. El dominio `elhornopanaderia.com.mx` ya sirve el sitio de Squarespace, por eso El Horno va en el subdominio `tienda.`; falta crear su registro DNS y arrancar el proxy (no se probó contra el dominio real).
+- «Acceso del personal» (`/acceso/`) abre con `tienda.elhornopanaderia.com.mx` ya escrito y los cuatro enlaces listos; una IP escrita a mano sigue funcionando y se recuerda en la sesión.
+- Contacto público: `contact.json` agrega `email` (opcional). Administración lo edita junto con WhatsApp, dirección y mapa; el servidor lo valida (sin `?`, `&` ni espacios, para que el enlace `mailto:` no lleve otros campos) y la tienda lo muestra solo si es válido. Un correo vacío lo quita.
+
 ## Deuda técnica menor
 - `core` concentra lo que se repetía en varios dominios: `MAX_ID` (mayor id entero seguro de JSON/JavaScript, antes `2**53 - 1` en nueve lugares), `TZ_NAME` (una sola fuente para `TZ` y `LOCAL_TZ`) y `request_id()`, que valida el identificador de idempotencia.
 - Contrato: asistencia, corte de caja y prenómina exigen ahora la misma forma de `requestId` (8–80 letras, números, `_` o `-`). Antes caja y prenómina solo pedían 8 caracteres; los clientes ya envían 32 caracteres hexadecimales, así que no cambia nada para ellos. El mensaje es único: «Falta el identificador de la operación.»

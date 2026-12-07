@@ -86,6 +86,15 @@ class HornoTests(unittest.TestCase):
         before=self.state()['products'][0]['s'];oid=self.transact(self.order(),None)['id'];self.transact(dict(action='cancel',id=oid));self.assertEqual(self.state()['products'][0]['s'],before)
         with self.assertRaises(core.Invalid):self.transact(dict(action='cancel',id=oid))
         self.assertEqual(self.state()['products'][0]['s'],before)
+    def test_public_contact_email_is_optional_and_safe_for_a_mailto_link(self):
+        base = {'whatsapp': '+52 555 000 0000', 'address': 'Dirección de prueba', 'maps': 'https://maps.app.goo.gl/ejemplo'}
+        self.assertEqual(public_contact.validate_contact(base), base)    # sin correo, igual que antes
+        self.assertEqual(public_contact.validate_contact(base | {'email': ' ceo@elhornopanaderia.com.mx '})['email'], 'ceo@elhornopanaderia.com.mx')
+        self.assertNotIn('email', public_contact.validate_contact(base | {'email': ''}))    # vacío lo quita
+        for bad in ('sin-arroba', 'a@b', 'a@b.mx?cc=otro@x.mx', 'a b@c.mx', '<x>@c.mx', 'a@b.mx&bcc=z', 'a' * 70 + '@c.mx'):
+            with self.assertRaises(public_contact.ContactError, msg=bad):
+                public_contact.validate_contact(base | {'email': bad})
+
     def test_role_enforcement(self):
         for role in [None,'caja','repartidor']:
             with self.assertRaises(core.Invalid):self.transact(dict(action='price',id='p0',value=1),role)

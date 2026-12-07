@@ -183,4 +183,4 @@ Validación de esta revisión: las cuatro rutas a 320, 390, 768 y 1440 px sin de
 Ejemplos listos en `deploy/` (`Caddyfile`, `nginx.conf`, `el-horno.service`). Detrás de un proxy, arranca con
 `HORNO_HOST=127.0.0.1 HORNO_SECURE=1 HORNO_TRUSTED_PROXY=1`: así solo el proxy local es alcanzable, las cookies son `Secure`
 y los límites de intentos usan la IP real del cliente (`X-Forwarded-For`, solo si la petición viene de 127.0.0.1).
-Cambia `tienda.example.com` por tu dominio; no se probó contra un dominio real.
+Los ejemplos usan `tienda.elhornopanaderia.com.mx`: el dominio `elhornopanaderia.com.mx` ya tiene su sitio actual, así que El Horno va en el subdominio `tienda.`, con un registro DNS `A` hacia la IP pública del equipo (o `CNAME` si usas un túnel). No se probó contra el dominio real.
