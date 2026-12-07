@@ -10,16 +10,13 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
-from zoneinfo import ZoneInfo
 
 import attendance
 import core
 import database
 import staff
 import server
-
-TZ = ZoneInfo('America/Chihuahua')
-ADMIN = {'role': 'admin', 'label': 'admin', 'employee': None}
+from testkit import ADMIN, TZ
 
 
 def local(day, hour, minute, second=0):

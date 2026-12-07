@@ -1,5 +1,12 @@
 # Cambios
 
+## Deuda técnica menor
+- `core` concentra lo que se repetía en varios dominios: `MAX_ID` (mayor id entero seguro de JSON/JavaScript, antes `2**53 - 1` en nueve lugares), `TZ_NAME` (una sola fuente para `TZ` y `LOCAL_TZ`) y `request_id()`, que valida el identificador de idempotencia.
+- Contrato: asistencia, corte de caja y prenómina exigen ahora la misma forma de `requestId` (8–80 letras, números, `_` o `-`). Antes caja y prenómina solo pedían 8 caracteres; los clientes ya envían 32 caracteres hexadecimales, así que no cambia nada para ellos. El mensaje es único: «Falta el identificador de la operación.»
+- `cash_view` ya no hace una consulta por corte para calcular los pendientes del historial: lee las verificaciones de los 20 cortes de una vez. No cambia el esquema ni usa extensiones de SQLite.
+- `/api/cash` agrega `timeZone` a la respuesta de consulta (campo nuevo, los existentes no cambian) y `corte.js` lo usa para mostrar las horas en vez de repetir la zona en el cliente.
+- Las pruebas comparten `testkit.py` (zona horaria, actor administrador y `ms()`) en lugar de tres copias. Pruebas nuevas: regla única del identificador, pendientes del historial por corte con verificación parcial y `timeZone`.
+
 ## server.py dividido por dominio
 - `server.py` conserva solo el HTTP (rutas, páginas estáticas, CSP y arranque); la lógica pasó a módulos del mismo directorio: `core` (configuración, errores, conexión, validación), `database` (esquema y estado), `sessions`, `staff`, `attendance`, `prepayroll`, `cash` y `orders`. Sin cambios de comportamiento, rutas ni esquema; se sigue iniciando con `python server.py`.
 - Los módulos no forman ciclos (`core` ← `database` ← dominios ← `server`). El reloj (`core.now_ms`, `attendance.utcnow`) y la ruta de la base (`core.DB`) se leen en cada llamada para que las pruebas los sustituyan.

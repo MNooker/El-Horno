@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from core import Forbidden, Invalid, LOCAL_TZ, integer, require, text
+from core import Forbidden, Invalid, LOCAL_TZ, MAX_ID, integer, request_id, require, text
 
 
 PUNCH_FLOW = {  # estado -> {movimiento permitido: estado siguiente}
@@ -104,7 +104,7 @@ def attendance_target(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
     """Empleado al que se refiere la operación: el propio, o cualquiera si quien actúa es Administración."""
     wanted = a.get("employee")
     if wanted is not None:
-        wanted = integer(wanted, 1, 2**53 - 1)
+        wanted = integer(wanted, 1, MAX_ID)
         if actor["role"] != "admin" and wanted != actor["employee"]:
             raise Forbidden("Solo puedes consultar y registrar tu propia asistencia.")
         require(db.execute("SELECT 1 FROM employees WHERE id=?", (wanted,)).fetchone(), "Empleado no encontrado.")
@@ -117,10 +117,9 @@ def attendance_target(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
 def record_punch(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
     kind = a.get("kind")
     require(isinstance(kind, str) and kind in ("in", "break_start", "break_end", "out"), "Movimiento inválido.")
-    request_id = text(a.get("requestId"), 80)
-    require(re.fullmatch(r"[A-Za-z0-9_-]{8,80}", request_id), "Falta el identificador de la solicitud.")
+    rid = request_id(a)
     employee = attendance_target(db, a, actor)
-    prior = db.execute("SELECT id,employee_id,kind FROM attendance_events WHERE request_id=?", (request_id,)).fetchone()
+    prior = db.execute("SELECT id,employee_id,kind FROM attendance_events WHERE request_id=?", (rid,)).fetchone()
     if prior:  # reintento: devuelve el movimiento original sin crear otro
         require(prior[1] == employee and prior[2] == kind, "Ese identificador de solicitud ya se usó con otros datos.")
         movement = next(e for e in attendance_events(db, employee) if e["id"] == prior[0])
@@ -139,7 +138,7 @@ def record_punch(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any
     cursor = db.execute(
         "INSERT INTO attendance_events(employee_id,kind,at,manual,captured_by,captured_by_employee,request_id,created_at)"
         " VALUES(?,?,?,?,?,?,?,?)",
-        (employee, kind, iso_utc(moment), int(manual), actor["label"], actor["employee"], request_id, iso_utc(utcnow())))
+        (employee, kind, iso_utc(moment), int(manual), actor["label"], actor["employee"], rid, iso_utc(utcnow())))
     movement = next(e for e in attendance_events(db, employee) if e["id"] == cursor.lastrowid)
     return attendance_status(db, employee) | {"movement": event_view(movement), "replayed": False}
 
@@ -148,7 +147,7 @@ def correct_attendance(db: sqlite3.Connection, a: dict[str, Any], actor: dict[st
     if actor["role"] != "admin":
         raise Forbidden("Acceso reservado para Administración.")
     owner = db.execute("SELECT employee_id FROM attendance_events WHERE id=?",
-                       (integer(a.get("event"), 1, 2**53 - 1),)).fetchone()
+                       (integer(a.get("event"), 1, MAX_ID),)).fetchone()
     require(owner, "Movimiento no encontrado.")
     reason = text(a.get("reason"), 200)
     require(len(reason) >= 3, "Escribe el motivo de la corrección.")

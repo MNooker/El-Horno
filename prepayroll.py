@@ -10,7 +10,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from attendance import attendance_journeys
-from core import Forbidden, Invalid, LOCAL_TZ, integer, money, require, text
+from core import Forbidden, Invalid, LOCAL_TZ, MAX_ID, integer, money, request_id, require, text
 from database import read
 from staff import staff_date
 
@@ -21,7 +21,7 @@ def pay_cents(rate_cents: int, seconds: int) -> int:
 
 
 def prepayroll_view(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]:
-    employee = integer(a.get("employee"), 1, 2**53 - 1)
+    employee = integer(a.get("employee"), 1, MAX_ID)
     person = db.execute("SELECT id,name,role,username FROM employees WHERE id=?", (employee,)).fetchone()
     require(person, "Empleado no encontrado.")
     starts, ends = staff_date(a.get("starts"), False), staff_date(a.get("ends"), False)
@@ -88,7 +88,7 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
         raise Forbidden("Acceso reservado para Administración.")
     op, now = a.get("action"), datetime.now().isoformat(timespec="seconds")
     if op in ("rate", "absence", "approve"):
-        require(db.execute("SELECT 1 FROM employees WHERE id=?", (integer(a.get("employee"), 1, 2**53 - 1),)).fetchone(), "Empleado no encontrado.")
+        require(db.execute("SELECT 1 FROM employees WHERE id=?", (integer(a.get("employee"), 1, MAX_ID),)).fetchone(), "Empleado no encontrado.")
     if op == "rate":
         hourly, since = money(a.get("hourly")), staff_date(a.get("from"), False)
         require(hourly > 0, "Escribe una tarifa por hora mayor que cero.")
@@ -113,9 +113,8 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
                    (a["employee"], day, int(paid), reason, actor["label"], now))
         return {"absence": {"day": day, "paid": paid, "reason": reason}}
     require(op == "approve", "Operación de prenómina desconocida.")
-    request_id = text(a.get("requestId"), 80)
-    require(len(request_id) >= 8, "Falta el identificador de la operación.")
-    prior = db.execute("SELECT id,employee_id,starts,ends,detail FROM prepayrolls WHERE request_id=?", (request_id,)).fetchone()
+    rid = request_id(a)
+    prior = db.execute("SELECT id,employee_id,starts,ends,detail FROM prepayrolls WHERE request_id=?", (rid,)).fetchone()
     if prior:
         require(prior[1:4] == (a["employee"], staff_date(a.get("starts"), False), staff_date(a.get("ends"), False)),
                 "Ese identificador ya se usó en otra operación.")
@@ -127,7 +126,7 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
     require(view["lines"], "No hay nada que pagar en ese periodo.")
     detail = json.dumps(view | {"approvedBy": actor["label"], "approvedAt": now}, ensure_ascii=False)
     pid = db.execute("INSERT INTO prepayrolls(employee_id,starts,ends,total_cents,detail,approved_by,approved_at,request_id) VALUES(?,?,?,?,?,?,?,?)",
-                     (a["employee"], view["starts"], view["ends"], view["totalCents"], detail, actor["label"], now, request_id)).lastrowid
+                     (a["employee"], view["starts"], view["ends"], view["totalCents"], detail, actor["label"], now, rid)).lastrowid
     db.executemany("INSERT INTO prepayroll_deliveries(order_id,prepayroll_id) VALUES(?,?)",
                    [(x["order"], pid) for x in view["lines"] if x["kind"] == "delivery"])
     return json.loads(detail) | {"approved": True, "id": pid, "replayed": False}

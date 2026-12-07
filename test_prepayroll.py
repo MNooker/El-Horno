@@ -7,21 +7,15 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 import attendance
 import core
 import database
 import prepayroll
 import staff
+from testkit import ADMIN, TZ, ms
 
-TZ = ZoneInfo('America/Chihuahua')
-ADMIN = {'role': 'admin', 'label': 'admin', 'employee': None}
 CAJA = {'role': 'caja', 'label': 'ana', 'employee': 1}
-
-
-def ms(day, hour=12):
-    return int(datetime(2026, 12, day, hour, 0, tzinfo=TZ).timestamp() * 1000)
 
 
 class PrepayrollTests(unittest.TestCase):
@@ -73,6 +67,11 @@ class PrepayrollTests(unittest.TestCase):
     def view(self, starts='2026-12-01', ends='2026-12-07'):
         with core.connect() as db:
             return prepayroll.prepayroll_view(db, dict(employee=self.rider, starts=starts, ends=ends))
+
+    def test_approving_with_an_id_that_breaks_the_shared_rule_is_refused(self):
+        for bad in ('corto', 'con espacios 123'):
+            with self.assertRaisesRegex(core.Invalid, 'identificador'):
+                self.approve(request_id=bad, starts='2026-12-01', ends='2026-12-07')
 
     def approve(self, request_id=None, **period):
         return self.act(action='approve', employee=self.rider, requestId=request_id or secrets.token_hex(8),

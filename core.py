@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -14,7 +15,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 
-os.environ["TZ"] = "America/Chihuahua"
+TZ_NAME = "America/Chihuahua"
+MAX_ID = 2**53 - 1    # mayor entero que JSON/JavaScript representa sin perder precisión
+os.environ["TZ"] = TZ_NAME
 if hasattr(time, "tzset"):
     time.tzset()
 ROOT = Path(__file__).resolve().parent
@@ -103,11 +106,18 @@ def text(v: object, n: int = 250) -> str:
     return str(v or "").strip()[:n]
 
 
+def request_id(a: dict[str, Any]) -> str:
+    """Identificador de idempotencia que manda el cliente en operaciones que escriben (8–80 caracteres seguros)."""
+    value = text(a.get("requestId"), 80)
+    require(re.fullmatch(r"[A-Za-z0-9_-]{8,80}", value), "Falta el identificador de la operación.")
+    return value
+
+
 def digits(v: object) -> str:
     return "".join(c for c in str(v or "") if c.isdigit())
 
 
-LOCAL_TZ = ZoneInfo("America/Chihuahua")
+LOCAL_TZ = ZoneInfo(TZ_NAME)
 
 
 def now_ms() -> int:

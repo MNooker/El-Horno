@@ -16,7 +16,7 @@ const CashCut = (() => {
   const later = text => { const timer = setTimeout(() => say(text), 100); return () => clearTimeout(timer); };
   const field = (name, text, hint, numeric) => `<div class="cash-field"><label>${text}${hint ? ` <span class="cash-hint">${hint}</span>` : ''}<input name="${name}" ${numeric ? 'inputmode="decimal" ' : 'maxlength="200" '}autocomplete="off" value="${esc(keep[name])}" aria-describedby="cash-err-${name} cash-readout"></label><p class="field-error" id="cash-err-${name}" data-cash-error="${name}"></p></div>`;
   const stamp = iso => esc(`${iso.slice(8, 10)}/${iso.slice(5, 7)} ${iso.slice(11, 16)}`);
-  const since = ms => ms ? new Date(ms).toLocaleString('es-MX', {timeZone: 'America/Chihuahua', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}) : '';
+  const since = ms => ms ? new Date(ms).toLocaleString('es-MX', {timeZone: view.timeZone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}) : '';
 
   function open() {
     const methods = Object.entries(view.byMethod).map(([key, m]) => `<tr><th scope="row">${METHOD[key]}</th><td data-label="Ventas">${m.count}</td><td data-label="Importe">${money(m.cents)}</td></tr>`).join('');

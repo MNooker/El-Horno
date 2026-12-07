@@ -9,7 +9,7 @@ import sqlite3
 from datetime import date, datetime
 from typing import Any
 
-from core import Invalid, PROFILES, ROLES, integer, money, require, text
+from core import Invalid, MAX_ID, PROFILES, ROLES, integer, money, require, text
 from database import read
 
 
@@ -66,11 +66,11 @@ def staff_action(db: sqlite3.Connection, data: dict[str, Any]) -> None:
         return
     if op == "pay":
         result = db.execute("UPDATE payroll SET paid_at=? WHERE id=? AND paid_at IS NULL",
-                            (datetime.now().isoformat(timespec="seconds"), integer(data.get("id"), 1, 2**53 - 1)))
+                            (datetime.now().isoformat(timespec="seconds"), integer(data.get("id"), 1, MAX_ID)))
         require(result.rowcount, "Ese pago no existe o ya está registrado.")
         return
 
-    employee = integer(data.get("employee"), 1, 2**53 - 1)
+    employee = integer(data.get("employee"), 1, MAX_ID)
     record = db.execute("SELECT username,active FROM employees WHERE id=?", (employee,)).fetchone()
     require(record, "Empleado no encontrado.")
     if op == "deactivate":

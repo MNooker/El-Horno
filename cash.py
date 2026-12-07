@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from core import Forbidden, LOCAL_TZ, integer, money, require, text
+from core import Forbidden, LOCAL_TZ, MAX_ID, integer, money, request_id, require, text
 from database import read
 
 
@@ -18,11 +18,16 @@ def cents(amount: object) -> int:
     return int((Decimal(str(amount)) * 100).quantize(Decimal(1), ROUND_HALF_UP))
 
 
+def owed_sales(detail: str) -> list[dict[str, Any]]:
+    """Ventas con tarjeta o transferencia de un corte: lo que Administración debe conciliar."""
+    return [x for x in json.loads(detail)["sales"] if x["pay"] in ("card", "transfer")]
+
+
 def cash_reconciliation(db: sqlite3.Connection, closing: int) -> dict[str, Any]:
     row = db.execute("SELECT detail FROM cash_closings WHERE id=?", (closing,)).fetchone()
     require(row, "Corte no encontrado.")
     verified = {r[0] for r in db.execute("SELECT order_id FROM cash_verifications WHERE closing_id=?", (closing,))}
-    owed = [x for x in json.loads(row[0])["sales"] if x["pay"] in ("card", "transfer")]
+    owed = owed_sales(row[0])
     by_method = {}
     for m in ("card", "transfer"):
         sold = sum(x["totalCents"] for x in owed if x["pay"] == m)
@@ -36,18 +41,24 @@ def cash_view(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) 
     if "closing" in a:
         if actor["role"] != "admin":
             raise Forbidden("Acceso reservado para Administración.")
-        return cash_reconciliation(db, integer(a["closing"], 1, 2**53 - 1))
+        return cash_reconciliation(db, integer(a["closing"], 1, MAX_ID))
     if actor["role"] not in ("admin", "caja"):
         raise Forbidden("Acceso de caja requerido.")
-    window = cash_window(db, a)
+    window = cash_window(db, a) | {"timeZone": core.TZ_NAME}    # el cliente muestra las horas en la zona del negocio
     if actor["role"] != "admin":
         return window
-    recent = db.execute("SELECT id,closed_by,closed_at,expected_cents,counted_cents,difference_cents "
+    recent = db.execute("SELECT id,closed_by,closed_at,expected_cents,counted_cents,difference_cents,detail "
                         "FROM cash_closings ORDER BY id DESC LIMIT 20").fetchall()
-    return window | {"closings": [
-        {"id": r[0], "closedBy": r[1], "closedAt": r[2], "expectedCents": r[3], "countedCents": r[4], "differenceCents": r[5],
-         "pendingCount": len(pending := cash_reconciliation(db, r[0])["pending"]), "pendingCents": sum(x["totalCents"] for x in pending)}
-        for r in recent]}
+    verified: dict[int, set[str]] = {r[0]: set() for r in recent}    # una sola consulta para los 20 cortes, no una por corte
+    if verified:
+        for closing, order in db.execute(f"SELECT closing_id,order_id FROM cash_verifications WHERE closing_id IN ({','.join('?' * len(verified))})", list(verified)):
+            verified[closing].add(order)
+    history = []
+    for r in recent:
+        pending = [x for x in owed_sales(r[6]) if x["id"] not in verified[r[0]]]
+        history.append({"id": r[0], "closedBy": r[1], "closedAt": r[2], "expectedCents": r[3], "countedCents": r[4], "differenceCents": r[5],
+                        "pendingCount": len(pending), "pendingCents": sum(x["totalCents"] for x in pending)})
+    return window | {"closings": history}
 
 
 def cash_window(db: sqlite3.Connection, a: dict[str, Any], end: int | None = None) -> dict[str, Any]:
@@ -72,7 +83,7 @@ def cash_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]
     if a.get("action") == "verify":
         if actor["role"] != "admin":
             raise Forbidden("Acceso reservado para Administración.")
-        closing, wanted = integer(a.get("closing"), 1, 2**53 - 1), a.get("orders")
+        closing, wanted = integer(a.get("closing"), 1, MAX_ID), a.get("orders")
         require(isinstance(wanted, list) and 0 < len(wanted) <= 500, "Elige las ventas que verificaste.")
         known = cash_reconciliation(db, closing)
         allowed = {x["id"] for x in known["pending"]} | set(known["verified"])
@@ -85,14 +96,13 @@ def cash_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]
     require(a.get("action") == "close", "Operación de corte desconocida.")
     if actor["role"] not in ("admin", "caja"):
         raise Forbidden("Acceso de caja requerido.")
-    request_id = text(a.get("requestId"), 80)
-    require(len(request_id) >= 8, "Falta el identificador de la operación.")
+    rid = request_id(a)
     counted, float_cents = cents(money(a.get("counted"))), cents(money(a.get("float", 0)))
-    prior = db.execute("SELECT id,float_cents,counted_cents,detail FROM cash_closings WHERE request_id=?", (request_id,)).fetchone()
+    prior = db.execute("SELECT id,float_cents,counted_cents,detail FROM cash_closings WHERE request_id=?", (rid,)).fetchone()
     if prior:
         require(prior[1:3] == (float_cents, counted), "Ese identificador ya se usó en otra operación.")
         return json.loads(prior[3]) | {"id": prior[0], "replayed": True}
-    seen = integer(a.get("windowEnd"), 1, 2**53 - 1) if a.get("windowEnd") is not None else None
+    seen = integer(a.get("windowEnd"), 1, MAX_ID) if a.get("windowEnd") is not None else None
     require(seen is not None, "Actualiza el corte antes de cerrarlo.")
     view = cash_window(db, a)
     require(view["windowEnd"] > view["windowStart"], "El reloj del servidor quedó atrás del último corte.")
@@ -106,5 +116,5 @@ def cash_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]
     cid = db.execute("INSERT INTO cash_closings(window_start,window_end,float_cents,counted_cents,expected_cents,difference_cents,"
                      "note,detail,closed_by,closed_at,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                      (view["windowStart"], view["windowEnd"], view["floatCents"], counted, view["expectedCents"], difference,
-                      note, json.dumps(detail, ensure_ascii=False), actor["label"], now, request_id)).lastrowid
+                      note, json.dumps(detail, ensure_ascii=False), actor["label"], now, rid)).lastrowid
     return detail | {"id": cid, "replayed": False}

@@ -4,26 +4,19 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
-from zoneinfo import ZoneInfo
 
 import cash
 import core
 import database
 import server
+from testkit import ADMIN, ms
 
-TZ = ZoneInfo('America/Chihuahua')
-ADMIN = {'role': 'admin', 'label': 'admin', 'employee': None}
 CAJA = {'role': 'caja', 'label': 'caja', 'employee': None}
 RIDER = {'role': 'repartidor', 'label': 'repartidor1', 'employee': None}
-
-
-def ms(day, hour=12, minute=0):
-    return int(datetime(2026, 12, day, hour, minute, tzinfo=TZ).timestamp() * 1000)
 
 
 class CashTests(unittest.TestCase):
@@ -121,6 +114,14 @@ class CashTests(unittest.TestCase):
         with self.assertRaisesRegex(core.Invalid, 'identificador'):
             self.close(float=0, counted=0)
 
+    def test_the_operation_id_rule_is_the_same_one_every_write_uses(self):
+        for bad in (None, '', 'corto', 'con espacios 123', 'raro/../id1', 'ñandú-0001'):
+            with self.assertRaisesRegex(core.Invalid, 'identificador'):
+                core.request_id({'requestId': bad})
+            with self.assertRaisesRegex(core.Invalid, 'identificador'):
+                self.close(float=0, counted=0, requestId=bad)
+        self.assertEqual(core.request_id({'requestId': ' abc_DEF-123 '}), 'abc_DEF-123')    # recorta espacios del borde
+
     # -- revisión del PR: ventana del corte ------------------------------------ #
     def test_the_first_cut_starts_at_local_midnight_not_at_the_beginning_of_time(self):
         self.sale('EH-0', 'pos', 'cash', 999.00, at=ms(7, 12))     # historial anterior: no es del cajón de hoy
@@ -195,6 +196,20 @@ class CashTests(unittest.TestCase):
         self.assertEqual((closings[0]['expectedCents'], closings[0]['countedCents'], closings[0]['differenceCents']), (3000, 2900, -100))
         self.assertEqual(closings[0]['closedBy'], 'caja')
         self.assertNotIn('closings', self.view(actor=CAJA))
+
+    def test_history_pending_counts_each_closing_on_its_own_and_follow_partial_verification(self):
+        first = self.closed_with_card_and_transfers()    # EH-7 tarjeta 120.50, EH-8 transferencia 60.00, EH-9 transferencia 25.00
+        self.clock = ms(8, 22)
+        self.sale('EH-10', 'pos', 'transfer', 40.00, at=ms(8, 21))
+        second = self.close(float=0, counted=0, requestId='req-00000002')['id']
+        self.verify(first, ['EH-8'])
+        self.verify(second, ['EH-10'])
+        self.clock = ms(8, 23)
+        pending = {c['id']: (c['pendingCount'], c['pendingCents']) for c in self.view(actor=ADMIN)['closings']}
+        self.assertEqual(pending, {first: (2, 14550), second: (0, 0)})    # lo verificado en un corte no cuenta en el otro
+
+    def test_the_view_tells_the_client_which_time_zone_to_show(self):
+        self.assertEqual(self.view()['timeZone'], core.TZ_NAME)
 
     # -- seam 4: permisos ------------------------------------------------------ #
     def test_caja_closes_its_cut_admin_reconciles_and_couriers_have_no_access(self):
