@@ -18,6 +18,9 @@
   const productDialog = $('#product-dialog');
   const bag = $('#bag');
   const bagItems = $('#bag-items');
+  const reviewOrder = $('#review-order');
+  const placeOrder = $('#place-order');
+  const productFeedback = $('#product-feedback');
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const finePointer = matchMedia('(hover: hover) and (pointer: fine) and (min-width: 681px)');
   const medium = matchMedia('(max-width: 1050px)');
@@ -29,6 +32,9 @@
   let page = 0;
   let peekTimer;
   let peekTrigger;
+  let returnPoint;
+  let currentProduct;
+  let orderRequest = 0;
   let cart = readBag();
 
   function viewFromHash() {
@@ -111,6 +117,11 @@
       photo.className = 'food-photo photo-' + product.photo;
       photo.setAttribute('aria-hidden', 'true');
       container.append(photo);
+    } else if (titleId) {
+      const placeholder = document.createElement('div');
+      placeholder.className = 'food-placeholder';
+      placeholder.textContent = 'Foto pendiente';
+      container.append(placeholder);
     }
 
     const info = document.createElement('div');
@@ -125,7 +136,14 @@
     setFact(facts, 'Alérgenos:', product.a);
     setFact(facts, 'Tamaño:', product.w);
     setFact(facts, 'Anticipación:', product.l ? product.l + ' h' : 'Del día');
-    info.append(title, description, facts);
+    info.append(title);
+    if (titleId) {
+      const price = document.createElement('strong');
+      price.className = 'product-price';
+      price.textContent = money.format(cents(product) / 100);
+      info.append(price);
+    }
+    info.append(description, facts);
     container.append(info);
   }
 
@@ -171,11 +189,30 @@
     peekTimer = setTimeout(hidePeek, 180);
   }
 
-  function openProduct(trigger) {
+  function rememberReturn(trigger) {
+    returnPoint = {trigger, x: window.scrollX, y: window.scrollY};
+  }
+
+  function restoreReturn() {
+    if (productDialog.open || bag.open || !returnPoint) return;
+    const {trigger, x, y} = returnPoint;
+    returnPoint = null;
+    if (!active?.contains(trigger)) return;
+    trigger.focus({preventScroll: true});
+    window.scrollTo(x, y);
+  }
+
+  function openProduct(trigger, pointerInitiated) {
     hidePeek();
-    renderProduct(productDialog, byId.get(trigger.dataset.preview), 'product-title');
-    $('[data-product-info]', productDialog).scrollTop = 0;
+    rememberReturn(trigger);
+    currentProduct = byId.get(trigger.dataset.preview);
+    renderProduct(productDialog, currentProduct, 'product-title');
+    productFeedback.textContent = '';
+    $('#product-bag').hidden = !cart.size;
+    $('#product-add').disabled = (cart.get(currentProduct.id) || 0) >= 99;
+    productDialog.toggleAttribute('data-entry', pointerInitiated);
     productDialog.showModal();
+    $('[data-product-info]', productDialog).scrollTop = 0;
   }
 
   function readBag() {
@@ -239,7 +276,8 @@
       bagItems.append(row);
     }
     if (!count) bagItems.textContent = 'Tu bolsa está vacía.';
-    $('#bag-count').textContent = count;
+    $$('[data-bag-count]').forEach(badge => { badge.textContent = count; });
+    reviewOrder.disabled = !count;
     $('#bag-total').textContent = money.format(total / 100);
     if (focused) {
       const same = $$('[data-change]', bagItems).find(button =>
@@ -249,31 +287,98 @@
     }
   }
 
+  const contactPhone = value => String(value || '').replace(/\D/g, '');
+  const validPhone = phone => /^[1-9]\d{7,14}$/.test(phone);
+  const whatsappLink = (phone, message) => 'https://wa.me/' + phone + '?text=' + encodeURIComponent(message);
+
+  async function getPublicContact() {
+    const snapshot = $('#contact-snapshot');
+    if (snapshot) return JSON.parse(snapshot.textContent);
+    const response = await fetch('contact.json', {cache: 'no-cache'});
+    if (!response.ok) throw new Error('Contacto no disponible');
+    return response.json();
+  }
+
   async function loadContact() {
     const feedback = $('#contact-error');
+    const whatsapp = $('#contact-whatsapp');
+    const maps = $('#contact-maps');
     feedback.hidden = true;
     try {
-      const response = await fetch('contact.json', {cache: 'no-cache'});
-      if (!response.ok) throw new Error('Contacto no disponible');
-      const contact = await response.json();
-      const phone = String(contact.whatsapp || '').replace(/\D/g, '');
+      const contact = await getPublicContact();
+      const phone = contactPhone(contact.whatsapp);
       const address = String(contact.address || '').trim();
       const map = new URL(contact.maps || '', location.href);
-      const whatsapp = $('#contact-whatsapp');
-      const maps = $('#contact-maps');
       const allowedMap = map.protocol === 'https:' &&
         ['maps.app.goo.gl', 'maps.google.com', 'www.google.com', 'google.com', 'www.google.com.mx', 'google.com.mx'].includes(map.hostname);
       $('#contact-phone').textContent = contact.whatsapp || 'Por confirmar';
       $('#contact-address').textContent = address || 'Consulta la ubicación en el mapa.';
-      whatsapp.hidden = !/^[1-9]\d{7,14}$/.test(phone);
+      whatsapp.hidden = !validPhone(phone);
       if (!whatsapp.hidden) {
-        whatsapp.href = 'https://wa.me/' + phone + '?text=' + encodeURIComponent('Hola, El Horno. Tengo una duda o sugerencia.');
+        whatsapp.href = whatsappLink(phone, 'Hola, El Horno. Tengo una duda o sugerencia.');
       }
       maps.hidden = !allowedMap;
       if (allowedMap) maps.href = map.href;
     } catch {
       $('#contact-address').textContent = 'Ubicación no disponible.';
       feedback.hidden = false;
+    }
+  }
+
+  function showBagStep(review, focus = false) {
+    $('#bag-list').hidden = review;
+    $('#bag-summary').hidden = review;
+    $('#bag-review').hidden = !review;
+    $('#review-actions').hidden = !review;
+    if (focus) {
+      (review ? $('#review-title') : reviewOrder).focus({preventScroll: true});
+    }
+    $('.bag-body').scrollTop = 0;
+  }
+
+  function openBag(trigger) {
+    if (trigger) rememberReturn(trigger);
+    showBagStep(false);
+    bag.showModal();
+  }
+
+  function orderMessage() {
+    let total = 0;
+    const lines = ['Hola, El Horno. Quisiera hacer este pedido:', ''];
+    for (const [id, quantity] of cart) {
+      const product = byId.get(id);
+      total += cents(product) * quantity;
+      lines.push(quantity + ' × ' + product.n);
+    }
+    lines.push('', 'Subtotal estimado: ' + money.format(total / 100) + ' MXN');
+    lines.push('¿Me confirman disponibilidad y precio, por favor?');
+    return lines.join('\n');
+  }
+
+  async function prepareOrder() {
+    if (!cart.size) return;
+    const request = ++orderRequest;
+    const message = orderMessage();
+    const feedback = $('#order-status');
+    const retry = $('#retry-order');
+    $('#order-message').value = message;
+    placeOrder.hidden = retry.hidden = true;
+    placeOrder.removeAttribute('href');
+    feedback.hidden = false;
+    feedback.textContent = 'Consultando el WhatsApp de El Horno…';
+    showBagStep(true, true);
+    try {
+      const contact = await getPublicContact();
+      if (request !== orderRequest) return;
+      const phone = contactPhone(contact.whatsapp);
+      if (!validPhone(phone)) throw new Error('WhatsApp inválido');
+      placeOrder.href = whatsappLink(phone, message);
+      placeOrder.hidden = false;
+      feedback.hidden = true;
+    } catch {
+      if (request !== orderRequest) return;
+      feedback.textContent = 'No pudimos cargar el número de WhatsApp.';
+      retry.hidden = false;
     }
   }
 
@@ -288,7 +393,7 @@
   menuCategory.addEventListener('change', () => chooseCategory(menuCategory.value));
   $$('[data-preview]').forEach(button => {
     button.disabled = false;
-    button.addEventListener('click', () => openProduct(button));
+    button.addEventListener('click', event => openProduct(button, event.detail > 0));
     if (button.closest('#menu-items')) {
       button.addEventListener('pointerenter', event => {
         if (event.pointerType === 'mouse') queuePeek(button);
@@ -322,9 +427,31 @@
     const button = event.target.closest('[data-change]');
     if (button) changeQuantity(button.dataset.change, Number(button.dataset.step));
   });
-  $('#bag-open').addEventListener('click', () => bag.showModal());
+  $('#product-add').addEventListener('click', () => {
+    const id = currentProduct.id;
+    changeQuantity(id, 1);
+    const quantity = cart.get(id);
+    productFeedback.textContent = quantity + (quantity === 1 ? ' pieza en tu bolsa' : ' piezas en tu bolsa');
+    $('#product-bag').hidden = false;
+    $('#product-add').disabled = quantity >= 99;
+  });
+  $('#product-bag').addEventListener('click', () => {
+    productDialog.close();
+    openBag();
+  });
+  productDialog.addEventListener('close', restoreReturn);
+  $$('[data-bag-open]').forEach(button => button.addEventListener('click', () => openBag(button)));
   $('#bag-close').addEventListener('click', () => bag.close());
-  $('#bag-contact').addEventListener('click', () => bag.close());
+  bag.addEventListener('close', () => {
+    orderRequest++;
+    restoreReturn();
+  });
+  reviewOrder.addEventListener('click', prepareOrder);
+  $('#retry-order').addEventListener('click', prepareOrder);
+  $('#back-to-bag').addEventListener('click', () => {
+    orderRequest++;
+    showBagStep(false, true);
+  });
   $('#contact-retry').addEventListener('click', loadContact);
   $('.skip').addEventListener('click', event => {
     event.preventDefault();

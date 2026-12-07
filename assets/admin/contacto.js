@@ -6,6 +6,7 @@ const publicContact = (() => {
   const download = $('#public-contact-download');
   const retry = $('#public-contact-retry');
   const status = $('#public-contact-status');
+  const fields = [...form.querySelectorAll('input')];
   let loaded = false;
   let loading = false;
   let sha;
@@ -19,9 +20,15 @@ const publicContact = (() => {
     sha = settings.sha;
   }
 
+  function setFormBusy(busy) {
+    fields.forEach(field => { field.disabled = busy || !loaded; });
+    form.setAttribute('aria-busy', String(busy));
+  }
+
   async function load() {
     if (loading) return;
     loading = true;
+    setFormBusy(true);
     submit.disabled = download.disabled = true;
     retry.hidden = true;
     status.textContent = 'Cargando datos de contacto…';
@@ -38,6 +45,7 @@ const publicContact = (() => {
       retry.hidden = false;
     } finally {
       loading = false;
+      setFormBusy(false);
     }
   }
 
@@ -48,10 +56,12 @@ const publicContact = (() => {
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    submit.disabled = true;
+    const contact = formContact();
+    setFormBusy(true);
+    submit.disabled = download.disabled = true;
     status.textContent = 'Enviando los cambios a GitHub…';
     try {
-      const result = await request('public-contact', {...formContact(), sha});
+      const result = await request('public-contact', {...contact, sha});
       apply(result);
       status.textContent = 'Cambios guardados en GitHub. Se verán en la tienda cuando termine la publicación.';
       retry.hidden = true;
@@ -59,7 +69,9 @@ const publicContact = (() => {
       status.textContent = error.message;
       retry.hidden = false;
     } finally {
+      setFormBusy(false);
       submit.disabled = !canPublish;
+      download.disabled = false;
     }
   });
 

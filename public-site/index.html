@@ -47,8 +47,8 @@
 
     <section class="view shop" id="tienda" aria-labelledby="tienda-titulo">
       <div class="view-head">
-        <div><h1 id="tienda-titulo" tabindex="-1">Tienda en línea</h1><p>Catálogo de muestra</p></div>
-        <button type="button" class="pill primary" id="bag-open" data-enhanced><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#bag"></use></svg>Mi bolsa <span id="bag-count">0</span></button>
+        <div><h1 id="tienda-titulo" tabindex="-1">Tienda en línea</h1><p>Consulta disponibilidad y precios al hacer tu pedido.</p></div>
+        <button type="button" class="pill primary" data-bag-open aria-haspopup="dialog" data-enhanced><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#bag"></use></svg>Mi bolsa <span data-bag-count>0</span></button>
       </div>
       <div class="shop-tools" data-enhanced>
         <label class="sr-only" for="shop-search">Buscar productos</label>
@@ -72,7 +72,10 @@
     </section>
 
     <section class="view menu" id="menu" aria-labelledby="menu-titulo">
-      <div class="view-head"><div><h1 id="menu-titulo" tabindex="-1">Nuestro menú</h1></div></div>
+      <div class="view-head">
+        <h1 id="menu-titulo" tabindex="-1">Nuestro menú</h1>
+        <button type="button" class="pill secondary" data-bag-open aria-haspopup="dialog" data-enhanced><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#bag"></use></svg>Mi bolsa <span data-bag-count>0</span></button>
+      </div>
       <div class="menu-layout">
         <div class="menu-navigation" data-enhanced>
           <p class="menu-label" id="menu-category-label">Categorías</p>
@@ -114,14 +117,39 @@
   <dialog class="product-dialog" id="product-dialog" aria-labelledby="product-title">
     <button class="icon-button product-close" type="button" aria-label="Cerrar ficha" autofocus><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#close"></use></svg></button>
     <div class="product-scroll" data-product-info></div>
+    <footer class="product-actions">
+      <button class="pill primary" type="button" id="product-add"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#bag"></use></svg>Agregar a la bolsa</button>
+      <button class="pill secondary" type="button" id="product-bag" hidden>Ver bolsa</button>
+      <p id="product-feedback" role="status"></p>
+    </footer>
   </dialog>
 
   <dialog class="bag" id="bag" aria-labelledby="bag-title">
-    <div class="bag-head"><h2 id="bag-title">Mi bolsa</h2><button class="icon-button" type="button" id="bag-close" aria-label="Volver a la tienda" autofocus><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#close"></use></svg></button></div>
-    <div id="bag-items"></div>
-    <div class="bag-total"><span>Subtotal de muestra</span><strong id="bag-total">$$0.00</strong></div>
-    <p>Bolsa de muestra.</p>
-    <a href="#contacto" class="pill primary" id="bag-contact"><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#chat"></use></svg>Contacto</a>
+    <header class="bag-head">
+      <h2 id="bag-title" tabindex="-1">Mi bolsa</h2>
+      <button class="icon-button" type="button" id="bag-close" aria-label="Cerrar bolsa" autofocus><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#close"></use></svg></button>
+    </header>
+    <div class="bag-body">
+      <div id="bag-list"><div id="bag-items"></div></div>
+      <section id="bag-review" aria-labelledby="review-title" hidden>
+        <h3 id="review-title" tabindex="-1">Revisa tu mensaje</h3>
+        <label class="sr-only" for="order-message">Mensaje preparado para WhatsApp</label>
+        <textarea id="order-message" rows="7" readonly></textarea>
+        <p class="review-note">En WhatsApp podrás editarlo y enviarlo.</p>
+        <p id="order-status" role="status" hidden></p>
+      </section>
+    </div>
+    <footer class="bag-footer">
+      <div id="bag-summary">
+        <div class="bag-total"><span>Subtotal estimado</span><strong id="bag-total">$$0.00</strong></div>
+        <button class="pill primary" id="review-order" type="button" disabled>Revisar pedido<svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#next"></use></svg></button>
+      </div>
+      <div class="review-actions" id="review-actions" hidden>
+        <a class="pill primary" id="place-order" target="_blank" rel="noopener noreferrer" hidden><svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/storefront.svg#chat"></use></svg>Pedir por WhatsApp</a>
+        <button class="pill secondary" type="button" id="back-to-bag">Volver a mi bolsa</button>
+        <button class="pill secondary" type="button" id="retry-order" hidden>Reintentar</button>
+      </div>
+    </footer>
   </dialog>
   <p class="sr-only" id="shop-announcement" role="status"></p>
   <script type="application/json" id="product-data">$product_data</script>
