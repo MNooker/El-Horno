@@ -45,6 +45,34 @@ class HornoTests(unittest.TestCase):
             self.transact(dict(action=op,id=oid),'repartidor' if op in ['accept','pickup'] else 'admin')
         with self.assertRaises(server.Invalid):self.transact(dict(action='deliver',id=oid),'repartidor')
         self.transact(dict(action='deliver',id=oid,confirmPayment=True),'repartidor');o=next(o for o in self.state()['orders'] if o['id']==oid);self.assertEqual(o['status'],'done');self.assertTrue(o['paid']);self.assertIn('completedAt',o)
+    def test_transfer_requires_manual_payment_confirmation(self):
+        action = self.order('pickup')
+        action['order']['pay'] = 'transfer'
+        oid = self.transact(action, None)['id']
+        order = next(o for o in self.state()['orders'] if o['id'] == oid)
+        self.assertEqual(order['pay'], 'transfer')
+        self.assertEqual(order['paymentStatus'], 'pendiente')
+        self.assertFalse(order['paid'])
+
+        for _ in range(2):
+            self.transact(dict(action='progress', id=oid))
+        with self.assertRaises(server.Invalid):
+            self.transact(dict(action='progress', id=oid))
+        self.transact(dict(action='progress', id=oid, confirmPayment=True))
+        order = next(o for o in self.state()['orders'] if o['id'] == oid)
+        self.assertEqual(order['paymentStatus'], 'pagado')
+        self.assertTrue(order['paid'])
+
+    def test_checkout_rejects_simulated_payment_and_card(self):
+        before = self.state()
+        for method in ('online', 'card'):
+            with self.subTest(method=method):
+                action = self.order()
+                action['order']['pay'] = method
+                with self.assertRaises(server.Invalid):
+                    self.transact(action, None)
+        self.assertEqual(self.state(), before)
+
     def test_rollback_on_short_stock(self):
         before=self.state()
         with self.assertRaises(server.Invalid):self.transact(self.order(qty=1000),None)
@@ -161,6 +189,66 @@ class HornoTests(unittest.TestCase):
         for bad in ['/server.py','/data/accesos.json','/assets/..%2fserver.py','/assets/%2e%2e/server.py','/assets/../server.py','/assets/..%5cserver.py','/%2e%2e/server.py']:
             self.assertFalse(server.static_ok(bad),bad)
         self.assertTrue(server.static_ok('/index.html'));self.assertTrue(server.static_ok('/assets/logo.jpeg'))
+    def test_staff_access_with_individual_account_and_deactivation(self):
+        with server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler) as http:
+            thread = threading.Thread(target=http.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(http.shutdown)
+            base = f'http://127.0.0.1:{http.server_port}'
+            admin, cashier = [build_opener(HTTPCookieProcessor()) for _ in range(2)]
+
+            def request(client, path, payload=None):
+                data = json.dumps(payload).encode() if payload is not None else None
+                request = Request(base + '/api/' + path, data=data, headers={'Content-Type': 'application/json'})
+                with client.open(request) as response:
+                    return json.load(response)
+
+            def forbidden(client, payload=None):
+                with self.assertRaises(HTTPError) as result:
+                    request(client, 'staff', payload)
+                self.assertEqual(result.exception.code, 403)
+                result.exception.close()
+
+            forbidden(cashier)
+            request(admin, 'login', dict(role='admin', password=server.CREDENTIALS['admin']))
+            credential = 'prueba-individual-aislada'
+            result = request(admin, 'staff', dict(action='hire', name='Prueba Caja', role='caja',
+                                                   username='prueba.caja', password=credential))
+            employee = result['employees'][0]
+            self.assertEqual(set(employee), {'id', 'name', 'role', 'username', 'active'})
+            self.assertEqual(request(cashier, 'login', dict(role='prueba.caja', password=credential))['role'], 'caja')
+            forbidden(cashier)
+            forbidden(cashier, dict(action='deactivate', employee=employee['id']))
+            request(admin, 'staff', dict(action='deactivate', employee=employee['id']))
+            self.assertIsNone(request(cashier, 'state')['role'])
+            self.assertEqual(request(admin, 'staff')['employees'][0]['active'], 0)
+
+    def test_shift_and_payroll_records_persist_without_overlap(self):
+        with server.connect() as db:
+            server.staff_action(db, dict(action='hire', name='Prueba Producción', role='produccion'))
+            employee = db.execute('SELECT id FROM employees').fetchone()[0]
+            shift = dict(action='shift', employee=employee, starts='2026-12-07T22:00', ends='2026-12-08T06:00')
+            server.staff_action(db, shift)
+            with self.assertRaises(server.Invalid):
+                server.staff_action(db, shift | {'starts': '2026-12-08T05:00', 'ends': '2026-12-08T07:00'})
+            payroll = dict(action='payroll', employee=employee, starts='2026-12-01', ends='2026-12-07',
+                           gross=1000.05, deductions=200.04)
+            server.staff_action(db, payroll)
+            with self.assertRaises(server.Invalid):
+                server.staff_action(db, payroll | {'starts': '2026-12-07', 'ends': '2026-12-14'})
+        server.initialize()
+        with server.connect() as db:
+            records = server.staff_records(db)
+            self.assertEqual(records['shifts'][0]['ends'], '2026-12-08T06:00')
+            entry = records['payroll'][0]
+            self.assertEqual(entry['gross_cents'] - entry['deductions_cents'], 80001)
+            self.assertIsNone(entry['paid_at'])
+            server.staff_action(db, dict(action='pay', id=entry['id']))
+            with self.assertRaises(server.Invalid):
+                server.staff_action(db, dict(action='pay', id=entry['id']))
+        with server.connect() as db:
+            self.assertIsNotNone(server.staff_records(db)['payroll'][0]['paid_at'])
+
     def test_http_privacy_login_and_tracking(self):
         http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(http.server_port)
         client=build_opener(HTTPCookieProcessor())

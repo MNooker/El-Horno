@@ -80,6 +80,22 @@ python server.py --port 8000
 
 El servidor impide existencias negativas, cobros en efectivo insuficientes, cambios de estado repetidos y duplicados al reintentar un mismo pedido. La venta de una última pieza desde dos clientes se resuelve dentro de una transacción.
 
+## Personal, turnos y nómina
+
+En **Administración → Personal**, da de alta empleados de producción o crea
+cuentas individuales con acceso a Caja, Reparto o Administración. El personal
+con cuenta entra por `/personal.html` y elige **Cuenta individual**. Dar de baja
+a un empleado desactiva el acceso y conserva sus registros.
+
+Asigna turnos con fecha y hora de entrada y salida. En Nómina, registra el
+periodo, el sueldo bruto y las deducciones en MXN. El panel muestra el neto y
+permite registrar un pago después de realizarlo. Es un registro interno sin
+cálculo fiscal, timbrado de CFDI ni envío de pagos.
+
+SQLite añade las tablas de personal al iniciar. Antes de actualizar una
+instalación activa, ejecuta `python backup.py` y conserva la copia junto con
+los accesos. Los turnos y la nómina quedan incluidos en las copias siguientes.
+
 ## Base y respaldo
 
 - Base: `data/elhorno.sqlite3`.
@@ -101,7 +117,7 @@ La copia queda en `data/backups/`. Guardar también `data/accesos.json` de forma
 
 Se conservaron 16 productos y tres pedidos de ejemplo iniciales, marcados como tales y excluidos de ventas y ganancias. Los precios, dirección, teléfono, horarios, reseñas y textos legales iniciales son de demostración; personalizarlos antes de atender clientes. Las imágenes y el logo se extrajeron del HTML proporcionado y se usan como ilustraciones.
 
-Los pagos en línea son simulados; no existe una integración bancaria ni una pasarela. Elegir pago online no marca el pedido como pagado: se requiere confirmación manual al entregar. Tarjeta en caja es únicamente el registro de un cobro realizado fuera del sistema. La navegación abre Google Maps; no hay seguimiento GPS de la ubicación del repartidor.
+En los pedidos web, el cliente puede pagar en efectivo o por transferencia bancaria. Para transferir, solicita los datos bancarios por WhatsApp con el folio del pedido. El personal verifica el abono y confirma el pago al entregar. Tarjeta en caja es únicamente el registro de un cobro realizado fuera del sistema. La navegación abre Google Maps; no hay seguimiento GPS de la ubicación del repartidor.
 
 ## Verificación
 
@@ -109,7 +125,7 @@ Los pagos en línea son simulados; no existe una integración bancaria ni una pa
 python check.py
 ```
 
-27 pruebas del servidor sobre datos temporales y 8 del cliente con red simulada, más sintaxis JS y JSON-LD. La verificación requiere Python y Node; no instala paquetes. Incluye pedidos, entrega, cancelaciones, permisos, dinero decimal, concurrencia, persistencia, privacidad y recuperación ante fallos de red. El detalle de la revisión actual está en el informe de avances. Las pruebas de navegador usan una base separada y no añaden ventas a la base principal.
+31 pruebas del servidor sobre datos temporales y 8 del cliente con red simulada, más sintaxis JS y JSON-LD. La verificación requiere Python y Node; no instala paquetes. Incluye pedidos, entrega, cancelaciones, permisos, dinero decimal, concurrencia, persistencia, privacidad y recuperación ante fallos de red. El detalle de la revisión actual está en el informe de avances. Las pruebas de navegador usan una base separada y no añaden ventas a la base principal.
 
 ## Revisión responsive y app de reparto
 

@@ -5,7 +5,7 @@
 - Hoy: Python estándar, SQLite y HTML/CSS/JavaScript; server.py y store.js.
 - apps/api y apps/mobile contienen instrucciones para una migración futura, no apps ejecutables.
 - No asumir FastAPI, React, shadcn, Expo, pnpm ni OpenAPI hasta verificar sus manifiestos.
-- Pagos online simulados, tarjeta registrada manualmente; no hay GPS en tiempo real.
+- Transferencias verificadas manualmente, tarjeta registrada manualmente; no hay GPS en tiempo real.
 
 ## Trabajar con los datos
 - No usar la BD activa para tests ni mostrar data/accesos.json o secretos.

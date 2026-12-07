@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -13,6 +14,7 @@ import sqlite3
 import threading
 import time
 import traceback
+from datetime import date, datetime
 from decimal import Decimal
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -174,22 +176,29 @@ def forgive(key: str) -> None:
         _HITS.pop(key, None)
 
 
-def open_session(profile: str) -> str:
+def open_session(profile: str, employee_role: str | None = None) -> str:
     token, now = secrets.token_urlsafe(32), time.time()
     with _GUARD:
         for old in [t for t, s in SESSIONS.items() if s["expires"] <= now]:
             del SESSIONS[old]
-        role, driver = PROFILES[profile]
-        SESSIONS[token] = {"role": role, "driver": driver, "expires": now + SESSION_SECONDS}
+        role, driver = PROFILES[profile] if employee_role is None else (
+            employee_role, profile if employee_role == "repartidor" else None
+        )
+        SESSIONS[token] = {"role": role, "driver": driver, "employee": profile if employee_role else None,
+                           "expires": now + SESSION_SECONDS}
     return token
 
 
 def session_who(token: str | None) -> tuple[str | None, str | None]:
     with _GUARD:
         session = SESSIONS.get(token or "")
-        if session and session["expires"] > time.time():
-            return session["role"], session["driver"]
-    return None, None
+    if not session or session["expires"] <= time.time():
+        return None, None
+    if employee := session["employee"]:
+        with connect() as db:
+            if not db.execute("SELECT 1 FROM employees WHERE username=? AND active=1", (employee,)).fetchone():
+                return None, None
+    return session["role"], session["driver"]
 
 
 def session_role(token: str | None) -> str | None:
@@ -223,6 +232,21 @@ CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), payload
 CREATE TABLE IF NOT EXISTS products (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, rev INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS employees (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, username TEXT UNIQUE,
+    salt BLOB, password_hash BLOB, active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS shifts (
+    id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id),
+    starts TEXT NOT NULL, ends TEXT NOT NULL, CHECK(starts < ends)
+);
+CREATE TABLE IF NOT EXISTS payroll (
+    id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id),
+    starts TEXT NOT NULL, ends TEXT NOT NULL, gross_cents INTEGER NOT NULL,
+    deductions_cents INTEGER NOT NULL, paid_at TEXT,
+    CHECK(starts <= ends), CHECK(gross_cents > 0 AND deductions_cents BETWEEN 0 AND gross_cents),
+    UNIQUE(employee_id, starts, ends)
+);
 """
 
 
@@ -306,6 +330,96 @@ def digits(v: object) -> str:
     return "".join(c for c in str(v or "") if c.isdigit())
 
 
+def password_digest(password: str, salt: bytes) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
+
+
+def staff_records(db: sqlite3.Connection) -> dict[str, Any]:
+    db.row_factory = sqlite3.Row
+    return {
+        "employees": [dict(row) for row in db.execute(
+            "SELECT id,name,role,username,active FROM employees ORDER BY active DESC,name,id"
+        )],
+        "shifts": [dict(row) for row in db.execute(
+            "SELECT id,employee_id,starts,ends FROM shifts ORDER BY starts DESC,id DESC"
+        )],
+        "payroll": [dict(row) for row in db.execute(
+            "SELECT id,employee_id,starts,ends,gross_cents,deductions_cents,paid_at "
+            "FROM payroll ORDER BY ends DESC,id DESC"
+        )],
+    }
+
+
+def staff_date(value: object, timed: bool) -> str:
+    raw = text(value, 25)
+    pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    if timed:
+        pattern += r"T[0-9]{2}:[0-9]{2}"
+    require(re.fullmatch(pattern, raw), "Escribe una fecha y hora válidas." if timed else "Escribe una fecha válida.")
+    try:
+        return datetime.fromisoformat(raw).isoformat(timespec="minutes") if timed else date.fromisoformat(raw).isoformat()
+    except ValueError as error:
+        raise Invalid("La fecha u hora no existe.") from error
+
+
+def staff_action(db: sqlite3.Connection, data: dict[str, Any]) -> None:
+    op = data.get("action")
+    if op == "hire":
+        name, role = text(data.get("name"), 100), data.get("role")
+        require(name and role in (*ROLES, "produccion"), "Escribe el nombre y elige un puesto válido.")
+        username = salt = digest = None
+        if role != "produccion":
+            username = text(data.get("username"), 60).lower()
+            require(re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,31}", username), "Usa de 3 a 32 letras sin acentos, números, puntos o guiones para el usuario.")
+            require(username not in PROFILES and not db.execute(
+                "SELECT 1 FROM employees WHERE username=?", (username,)
+            ).fetchone(), "Ese usuario ya existe.")
+            password = data.get("password")
+            require(isinstance(password, str) and 12 <= len(password) <= 128, "La clave debe tener de 12 a 128 caracteres.")
+            salt = secrets.token_bytes(16)
+            digest = password_digest(password, salt)
+        db.execute("INSERT INTO employees(name,role,username,salt,password_hash) VALUES(?,?,?,?,?)",
+                   (name, role, username, salt, digest))
+        return
+    if op == "pay":
+        result = db.execute("UPDATE payroll SET paid_at=? WHERE id=? AND paid_at IS NULL",
+                            (datetime.now().isoformat(timespec="seconds"), integer(data.get("id"), 1, 2**53 - 1)))
+        require(result.rowcount, "Ese pago no existe o ya está registrado.")
+        return
+
+    employee = integer(data.get("employee"), 1, 2**53 - 1)
+    record = db.execute("SELECT username,active FROM employees WHERE id=?", (employee,)).fetchone()
+    require(record, "Empleado no encontrado.")
+    if op == "deactivate":
+        username = record[0]
+        require(not username or not any(
+            order.get("driver") == username and order["status"] == "route" for order in read(db)["orders"]
+        ), "Completa la entrega en curso antes de dar de baja al repartidor.")
+        db.execute("UPDATE employees SET active=0 WHERE id=?", (employee,))
+        return
+    if op == "shift":
+        require(record[1], "El empleado está dado de baja.")
+        starts, ends = staff_date(data.get("starts"), True), staff_date(data.get("ends"), True)
+        require(starts < ends, "La salida debe ser posterior a la entrada.")
+        require(not db.execute(
+            "SELECT 1 FROM shifts WHERE employee_id=? AND starts<? AND ends>?", (employee, ends, starts)
+        ).fetchone(), "El empleado ya tiene un turno en ese horario.")
+        db.execute("INSERT INTO shifts(employee_id,starts,ends) VALUES(?,?,?)", (employee, starts, ends))
+        return
+    if op == "payroll":
+        starts, ends = staff_date(data.get("starts"), False), staff_date(data.get("ends"), False)
+        require(starts <= ends, "El fin del periodo debe ser igual o posterior al inicio.")
+        gross, deductions = money(data.get("gross")), money(data.get("deductions"))
+        require(0 < gross and deductions <= gross, "Captura un bruto positivo y deducciones que no lo superen.")
+        require(not db.execute(
+            "SELECT 1 FROM payroll WHERE employee_id=? AND starts<=? AND ends>=?", (employee, ends, starts)
+        ).fetchone(), "Ya existe una nómina para ese empleado en ese periodo.")
+        db.execute("INSERT INTO payroll(employee_id,starts,ends,gross_cents,deductions_cents) VALUES(?,?,?,?,?)",
+                   (employee, starts, ends, int(gross * 100), int(deductions * 100)))
+        return
+    raise Invalid("Operación de personal desconocida.")
+
+
 T = TypeVar("T", bound=dict)
 
 
@@ -376,8 +490,8 @@ def place_order(s: State, a: dict[str, Any], role: str | None) -> dict[str, Any]
     fee = money(site["fee"]) if typ == "delivery" and sub < money(site["freeFrom"]) else Decimal("0.00")
     total = sub + fee
     pay = o.get("pay")
-    require(pay in ("cash", "card", "online"), "Medio de pago inválido.")
-    require(typ == "pos" or pay in ("cash", "online"), "Medio de pago inválido.")
+    allowed_payments = ("cash", "card") if typ == "pos" else ("cash", "transfer")
+    require(pay in allowed_payments, "Medio de pago inválido.")
     name, phone, addr = text(o.get("name"), 60), digits(o.get("phone")), text(o.get("addr"), 150)
     if typ != "pos":
         require(len(name) >= 2, "Escribe el nombre del cliente.")
@@ -419,7 +533,7 @@ def place_order(s: State, a: dict[str, Any], role: str | None) -> dict[str, Any]
         total=json_money(total),
         at=now,
         paid=typ == "pos",
-        paymentStatus="simulado" if pay == "online" else "pagado" if typ == "pos" else "pendiente",
+        paymentStatus="pagado" if typ == "pos" else "pendiente",
     )
     if typ == "pos":
         order["completedAt"] = now
@@ -445,6 +559,7 @@ def order_action(s: State, a: dict[str, Any], role: str, op: str, driver: str | 
         if o["status"] == "ready" and o["type"] == "pickup":
             require(a.get("confirmPayment") is True, "Confirma el cobro antes de entregar.")
             o["status"], o["paid"], o["completedAt"] = "done", True, now_ms()
+            o["paymentStatus"] = "pagado"
         else:
             require(o["status"] in following, "El pedido ya cambió de estado.")
             o["status"] = following[o["status"]]
@@ -456,7 +571,7 @@ def order_action(s: State, a: dict[str, Any], role: str, op: str, driver: str | 
         o["cancelReason"] = text(a.get("reason"), 200)
     elif op in ("assign", "accept"):
         who = driver if role == "repartidor" else a.get("driver", DRIVERS[0])
-        require(who in DRIVERS, "Repartidor no válido.")
+        require(bool(who) and (role == "repartidor" or who in DRIVERS), "Repartidor no válido.")
         require(
             o["type"] == "delivery" and o["status"] == "ready" and not o.get("driver"), "Este pedido ya fue asignado."
         )
@@ -472,6 +587,7 @@ def order_action(s: State, a: dict[str, Any], role: str, op: str, driver: str | 
         require(o["status"] == "route" and o.get("picked"), "Recoge primero el pedido en tienda.")
         require(a.get("confirmPayment") is True, "Confirma el cobro antes de entregar.")
         o["status"], o["paid"], o["completedAt"] = "done", True, now_ms()
+        o["paymentStatus"] = "pagado"
     audit(o, role, op)
     return {"id": o["id"]}
 
@@ -706,6 +822,11 @@ class Handler(SimpleHTTPRequestHandler):
             if since == str(s["rev"]):  # nada cambió: respuesta mínima
                 return self.response({"rev": s["rev"], "role": role, "unchanged": True})
             return self.response(view_for(s, role, self.who()[1]))
+        if url.path == "/api/staff":
+            if self.role() != "admin":
+                return self.response({"error": "Acceso reservado para Administración."}, 403)
+            with connect() as db:
+                return self.response(staff_records(db))
         if url.path == "/api/public-contact":
             if self.role() != "admin":
                 return self.response({"error": "Acceso reservado para Administración."}, 403)
@@ -756,15 +877,29 @@ class Handler(SimpleHTTPRequestHandler):
         ip = self.client_ip()
         if path == "/api/login":
             check_limit(f"login:{ip}", 12, 300)
-            profile = a.get("role")
-            require(profile in CREDENTIALS, "Selecciona un perfil válido.")
+            profile = text(a.get("role"), 60).lower()
+            password = a.get("password")
+            require(isinstance(password, str) and len(password) <= 128, "Clave incorrecta.")
             check_limit(f"login-role:{profile}", 40, 300)
-            if not hmac.compare_digest(str(a.get("password", "")).encode(), CREDENTIALS[profile].encode()):
+            employee_role = None
+            if profile in CREDENTIALS:
+                valid = hmac.compare_digest(password.encode(), CREDENTIALS[profile].encode())
+            else:
+                with connect() as db:
+                    employee = db.execute(
+                        "SELECT role,salt,password_hash FROM employees WHERE username=? AND active=1", (profile,)
+                    ).fetchone()
+                salt = employee[1] if employee else bytes(16)
+                expected = employee[2] if employee else bytes(32)
+                valid = hmac.compare_digest(password_digest(password, salt), expected) and employee is not None
+                if valid:
+                    employee_role = employee[0]
+            if not valid:
                 strike(f"login:{ip}", f"login-role:{profile}")
                 raise Invalid("Clave incorrecta.")
             forgive(f"login:{ip}")
-            cookie = self.session_cookie(open_session(profile), SESSION_SECONDS)
-            return self.response({"role": PROFILES[profile][0]}, cookie=cookie)
+            cookie = self.session_cookie(open_session(profile, employee_role), SESSION_SECONDS)
+            return self.response({"role": employee_role or PROFILES[profile][0]}, cookie=cookie)
         if path == "/api/logout":
             close_session(self.token())
             return self.response({"ok": True}, cookie=self.session_cookie("", 0))
@@ -785,6 +920,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.response(publish_contact(a))
             except ContactError as error:
                 return self.response({"error": str(error)}, 400)
+        if path == "/api/staff":
+            with LOCK, connect() as db:
+                if self.role() != "admin":
+                    return self.response({"error": "Acceso reservado para Administración."}, 403)
+                db.execute("BEGIN IMMEDIATE")
+                staff_action(db, a)
+                records = staff_records(db)
+            return self.response(records)
         require(path == "/api/action", "Ruta no encontrada.")
         order = a.get("order")
         if a.get("action") == "place" and isinstance(order, dict) and order.get("type") != "pos":

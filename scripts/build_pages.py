@@ -18,7 +18,7 @@ PUBLIC_FILES = (
 )
 STAFF_PREVIEW_FILES = (
     "admin.html", "pos.html", "repartidor.html", "personal.html",
-    "assets/admin/inventario.css", "assets/admin/inventario.js", "assets/admin/contacto.js",
+    "assets/admin/inventario.css", "assets/admin/inventario.js", "assets/admin/contacto.js", "assets/pages/staff.js",
     "assets/pages/admin.js", "assets/pages/pos.js", "assets/pages/courier.js",
 )
 OLD_STOREFRONT_FILES = (

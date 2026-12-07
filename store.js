@@ -111,12 +111,17 @@ function staffLogin(requested){
  dialog.className='login';
  dialog.setAttribute('aria-labelledby','staff-login-title');
  dialog.innerHTML=`<h2 id="staff-login-title">Acceso del personal</h2>
- <form><label>Perfil<select name="role" autocomplete="username"><option value="admin">Administración</option><option value="caja">Caja</option><option value="repartidor1">Repartidor 1</option><option value="repartidor2">Repartidor 2</option><option value="repartidor3">Repartidor 3</option><option value="repartidor4">Repartidor 4</option><option value="repartidor5">Repartidor 5</option></select></label>
+ <form><label>Perfil<select name="role" autocomplete="username"><option value="individual">Cuenta individual</option><option value="admin">Administración</option><option value="caja">Caja</option><option value="repartidor1">Repartidor 1</option><option value="repartidor2">Repartidor 2</option><option value="repartidor3">Repartidor 3</option><option value="repartidor4">Repartidor 4</option><option value="repartidor5">Repartidor 5</option></select></label>
+ <label id="staff-username" hidden>Usuario<input name="username" disabled required autocomplete="username" maxlength="32"></label>
  <label>Clave de acceso<input name="password" type="password" required autocomplete="current-password"></label>
  <p class="login-error" role="alert"></p><button class="btn big">Iniciar sesión</button></form>
  <a class="back-link" href="index.html">Volver a la tienda</a>`;
  document.body.append(dialog);
- dialog.querySelector('select').value=STAFF_MODULES[requested]?.profile||'caja';
+ const profile=dialog.querySelector('select'),username=dialog.querySelector('[name="username"]');
+ const showUsername=()=>{username.disabled=profile.value!=='individual';username.parentElement.hidden=username.disabled};
+ profile.value=STAFF_MODULES[requested]?.profile||'individual';
+ profile.onchange=showUsername;
+ showUsername();
  dialog.addEventListener('cancel',event=>event.preventDefault());
  dialog.showModal();
  dialog.querySelector('form').onsubmit=async event=>{
@@ -125,7 +130,7 @@ function staffLogin(requested){
   button.disabled=true;
   error.textContent='';
   try{
-   const result=await request('login',{role:form.role.value,password:form.password.value});
+   const result=await request('login',{role:form.role.value==='individual'?username.value:form.role.value,password:form.password.value});
    location.replace(staffCanOpen(result.role,requested)?requested:staffHome(result.role));
   }catch(err){error.textContent=err.message;button.disabled=false}
  };
