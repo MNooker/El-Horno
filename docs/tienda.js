@@ -4,7 +4,8 @@
   const sections = $$('.view');
   const products = JSON.parse($('#product-data').textContent);
   const byId = new Map(products.map(product => [product.id, product]));
-  const shopCards = $$('.shop-card');
+  const shopGrid = $('#shop-items');
+  const shopCards = $$('.shop-card', shopGrid);
   const menuCards = $$('.menu-card');
   const categories = $$('[data-category]');
   const shopSearch = $('#shop-search');
@@ -13,17 +14,21 @@
   const shopPage = $('#shop-page');
   const prev = $('#shop-prev');
   const next = $('#shop-next');
+  const productPeek = $('#product-peek');
+  const productDialog = $('#product-dialog');
   const bag = $('#bag');
   const bagItems = $('#bag-items');
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  const finePointer = matchMedia('(hover: hover) and (pointer: fine)');
-  const medium = matchMedia('(max-width: 1024px)');
+  const finePointer = matchMedia('(hover: hover) and (pointer: fine) and (min-width: 681px)');
+  const medium = matchMedia('(max-width: 1050px)');
   const mobile = matchMedia('(max-width: 820px)');
   const money = new Intl.NumberFormat('es-MX', {style: 'currency', currency: 'MXN'});
   const normalized = value => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
   const cents = product => Math.round(product.p * 100);
   let active;
   let page = 0;
+  let peekTimer;
+  let peekTrigger;
   let cart = readBag();
 
   function viewFromHash() {
@@ -40,6 +45,8 @@
       if (link.hash === '#' + view.id) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     });
+    hidePeek();
+    if (productDialog.open) productDialog.close();
     if (bag.open) bag.close();
     if (view.id === 'tienda') renderShop();
     if (view.id === 'contacto') loadContact();
@@ -53,8 +60,8 @@
   }
 
   function shopPageSize() {
-    if (mobile.matches) return 6;
-    return medium.matches ? 3 : 4;
+    const columns = Number(getComputedStyle(shopGrid).getPropertyValue('--shop-columns'));
+    return columns * (mobile.matches ? 2 : 1);
   }
 
   function renderShop() {
@@ -79,11 +86,10 @@
     categories.forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.category === category));
     });
-    const visible = menuCards.filter(card => {
+    hidePeek();
+    menuCards.forEach(card => {
       card.hidden = byId.get(card.dataset.product).c !== category;
-      return !card.hidden;
     });
-    if (visible.length) showProduct(visible[0].dataset.product);
   }
 
   function setFact(list, title, value) {
@@ -97,31 +103,79 @@
     list.append(row);
   }
 
-  function showProduct(id) {
-    const product = byId.get(id);
-    if ($('#menu-product').dataset.id === id) return;
-    $$('#menu-items [data-preview]').forEach(button => {
-      button.setAttribute('aria-pressed', String(button.dataset.preview === id));
-    });
-    const photo = document.createElement('span');
-    if (product.photo === null) {
-      photo.className = 'food-placeholder';
-      photo.textContent = product.c;
-    } else {
+  function renderProduct(target, product, titleId) {
+    const container = $('[data-product-info]', target);
+    container.replaceChildren();
+    if (product.photo !== null) {
+      const photo = document.createElement('div');
       photo.className = 'food-photo photo-' + product.photo;
+      photo.setAttribute('aria-hidden', 'true');
+      container.append(photo);
     }
-    photo.setAttribute('aria-hidden', 'true');
-    $('#menu-photo').replaceChildren(photo);
-    const title = $('#menu-product');
+
+    const info = document.createElement('div');
+    info.className = 'product-info';
+    const title = document.createElement('h2');
+    if (titleId) title.id = titleId;
     title.textContent = product.n;
-    title.dataset.id = id;
-    $('#menu-description').textContent = product.d;
-    const facts = $('#menu-facts');
-    facts.replaceChildren();
+    const description = document.createElement('p');
+    description.textContent = product.d;
+    const facts = document.createElement('dl');
     setFact(facts, 'Ingredientes:', product.i);
     setFact(facts, 'Alérgenos:', product.a);
-    setFact(facts, 'Peso o tamaño:', product.w);
+    setFact(facts, 'Tamaño:', product.w);
     setFact(facts, 'Anticipación:', product.l ? product.l + ' h' : 'Del día');
+    info.append(title, description, facts);
+    container.append(info);
+  }
+
+  function hidePeek() {
+    clearTimeout(peekTimer);
+    if (!peekTrigger) return;
+    productPeek.hidePopover();
+    delete peekTrigger.dataset.peeking;
+    peekTrigger = null;
+  }
+
+  function positionPeek(trigger) {
+    const gap = 8;
+    const edge = 12;
+    const anchor = trigger.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth;
+    const viewportHeight = document.documentElement.clientHeight;
+    const {width, height} = productPeek.getBoundingClientRect();
+    const fitsRight = anchor.right + gap + width <= viewportWidth - edge;
+    const fitsLeft = anchor.left - gap - width >= edge;
+    const x = fitsRight ? anchor.right + gap : fitsLeft ? anchor.left - gap - width : anchor.left;
+    const y = fitsRight || fitsLeft ? anchor.top + 8 : anchor.bottom + gap;
+    productPeek.style.left = Math.max(edge, Math.min(x, viewportWidth - width - edge)) + 'px';
+    productPeek.style.top = Math.max(edge, Math.min(y, viewportHeight - height - edge)) + 'px';
+  }
+
+  function queuePeek(trigger) {
+    if (!finePointer.matches || !productPeek.showPopover || productDialog.open) return;
+    clearTimeout(peekTimer);
+    if (peekTrigger === trigger) return;
+    peekTimer = setTimeout(() => {
+      hidePeek();
+      renderProduct(productPeek, byId.get(trigger.dataset.preview));
+      productPeek.showPopover();
+      peekTrigger = trigger;
+      trigger.dataset.peeking = '';
+      positionPeek(trigger);
+    }, 190);
+  }
+
+  function queueHidePeek() {
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(hidePeek, 180);
+  }
+
+  function openProduct(trigger) {
+    hidePeek();
+    renderProduct(productDialog, byId.get(trigger.dataset.preview), 'product-title');
+    $('[data-product-info]', productDialog).scrollTop = 0;
+    productDialog.showModal();
   }
 
   function readBag() {
@@ -232,18 +286,33 @@
   }));
   categories.forEach(button => button.addEventListener('click', () => chooseCategory(button.dataset.category)));
   menuCategory.addEventListener('change', () => chooseCategory(menuCategory.value));
-  $$('#menu-items [data-preview]').forEach(button => {
-    const preview = () => showProduct(button.dataset.preview);
-    button.addEventListener('focus', preview);
-    button.addEventListener('pointerenter', event => {
-      if (finePointer.matches && event.pointerType === 'mouse') preview();
-    });
-    button.addEventListener('click', event => {
-      preview();
-      if (event.detail > 0 && !finePointer.matches && matchMedia('(max-width: 600px)').matches) {
-        $('.menu-preview').scrollIntoView({block: 'nearest'});
-      }
-    });
+  $$('[data-preview]').forEach(button => {
+    button.disabled = false;
+    button.addEventListener('click', () => openProduct(button));
+    if (button.closest('#menu-items')) {
+      button.addEventListener('pointerenter', event => {
+        if (event.pointerType === 'mouse') queuePeek(button);
+      });
+      button.addEventListener('pointerleave', queueHidePeek);
+    }
+  });
+  productPeek.addEventListener('pointerenter', () => clearTimeout(peekTimer));
+  productPeek.addEventListener('pointerleave', queueHidePeek);
+  addEventListener('scroll', hidePeek, {passive: true});
+  addEventListener('resize', hidePeek);
+  addEventListener('keydown', event => {
+    if (event.key === 'Escape' && peekTrigger) {
+      event.preventDefault();
+      hidePeek();
+    }
+  });
+  $('.product-close').addEventListener('click', () => productDialog.close());
+  productDialog.addEventListener('click', event => {
+    if (event.target === productDialog) {
+      const bounds = productDialog.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right ||
+          event.clientY < bounds.top || event.clientY > bounds.bottom) productDialog.close();
+    }
   });
   $('#shop-items').addEventListener('click', event => {
     const button = event.target.closest('[data-add]');

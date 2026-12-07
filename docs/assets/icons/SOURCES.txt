@@ -1,2 +1,6 @@
 Solar icons via Iconify @iconify-json/solar 1.2.15
 https://registry.npmjs.org/@iconify-json/solar/-/solar-1.2.15.tgzpin, clock, phone, bell: Solar (linear) del mismo paquete; instagram: trazo propio equivalente.
+
+storefront.svg: Solar Linear by 480 Design, CC BY 4.0.
+https://www.figma.com/community/file/1166831539721848736
+https://creativecommons.org/licenses/by/4.0/
