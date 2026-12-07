@@ -1,3 +1,16 @@
 <!doctype html><html lang="es-MX"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>El Horno · Administración</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="premium.css"><link rel="stylesheet" href="ux.css"><link rel="stylesheet" href="assets/admin/inventario.css"></head><body>
-<main class="wrap" id="main"><div class="work-heading"><div><h1>Administración</h1></div><div class="heading-actions"><button class="btn ghost" id="sound" aria-pressed="false">Sonido de avisos</button></div></div><div id="metrics" class="metrics"></div><div id="tabs" class="chips"></div><div id="v"></div></main>
-<script src="assets/admin/inventario.js"></script><script src="store.js"></script><script src="assets/pages/admin.js"></script></body></html>
+<main class="wrap" id="main"><div class="work-heading"><div><h1>Administración</h1></div><div class="heading-actions"><button class="btn ghost" id="sound" aria-pressed="false">Sonido de avisos</button></div></div><div id="metrics" class="metrics"></div><div id="tabs" class="chips"></div><section class="panel" id="public-contact-settings" aria-labelledby="public-contact-title" hidden>
+  <h2 id="public-contact-title">Contacto de la tienda pública</h2>
+  <form class="stack" id="public-contact-form">
+    <label>WhatsApp con código de país<input type="tel" name="whatsapp" autocomplete="tel" required maxlength="26" placeholder="+52"></label>
+    <label>Dirección que se muestra<input name="address" required maxlength="220"></label>
+    <label>Enlace de Google Maps<input type="url" name="maps" required maxlength="1800"></label>
+    <div class="heading-actions">
+      <button class="btn" type="submit" disabled>Publicar contacto</button>
+      <button class="btn ghost" type="button" id="public-contact-download" disabled>Descargar configuración</button>
+    </div>
+  </form>
+  <p id="public-contact-status" class="muted" role="status"></p>
+  <button class="btn ghost sm" id="public-contact-retry" type="button" hidden>Volver a cargar</button>
+</section><div id="v"></div></main>
+<script src="assets/admin/inventario.js"></script><script src="store.js"></script><script src="assets/admin/contacto.js"></script><script src="assets/pages/admin.js"></script></body></html>

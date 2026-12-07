@@ -1,74 +1,93 @@
-"""Genera el catálogo público de Pages a partir de recursos de muestra."""
+"""Build the static storefront from its template and sample catalog."""
 
 import json
-import re
 import shutil
+from decimal import Decimal
+from html import escape
 from pathlib import Path
+from string import Template
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "docs"
+SOURCE = ROOT / "public-site"
 PUBLIC_FILES = (
-    "app.css", "premium.css", "ux.css", "motion.js",
     "assets/logo.jpeg", "assets/products.png", "assets/store.jpeg",
-    "assets/pages/shop.js",
+    "assets/vendor/gsap.min.js",
 )
-PUBLIC_DIRS = ("assets/fonts", "assets/vendor")
 STAFF_PREVIEW_FILES = (
-    "admin.html", "pos.html", "repartidor.html",
-    "assets/admin/inventario.css", "assets/admin/inventario.js",
+    "admin.html", "pos.html", "repartidor.html", "personal.html",
+    "assets/admin/inventario.css", "assets/admin/inventario.js", "assets/admin/contacto.js",
     "assets/pages/admin.js", "assets/pages/pos.js", "assets/pages/courier.js",
 )
+OLD_STOREFRONT_FILES = (
+    "app.css", "premium.css", "ux.css", "motion.js", "store.js", "assets/pages/shop.js",
+)
+PHOTOS = {"p0": 0, "p1": 2, "p2": 4, "p4": 1, "p5": 1, "p6": 3, "p7": 5}
+
+
+def product_photo(product: dict) -> str:
+    photo = PHOTOS.get(product["id"])
+    if photo is None:
+        return f'<span class="food-placeholder" aria-hidden="true">{escape(product["c"])}</span>'
+    return f'<span class="food-photo photo-{photo}" aria-hidden="true"></span>'
+
+
+def shop_card(product: dict) -> str:
+    name = escape(product["n"])
+    key = escape(product["id"])
+    category = escape(product["c"])
+    price = Decimal(str(product["p"]))
+    return (
+        f'<article class="shop-card" data-product="{key}">{product_photo(product)}'
+        f'<div class="product-copy"><small>{category}</small><h2>{name}</h2>'
+        f'<div class="product-action"><strong>${price:,.2f}</strong>'
+        f'<button type="button" class="add" data-add="{key}" data-enhanced'
+        f' aria-label="Agregar {name} a la bolsa">+</button></div></div></article>'
+    )
+
+
+def menu_card(product: dict) -> str:
+    name = escape(product["n"])
+    key = escape(product["id"])
+    return (
+        f'<article class="menu-card" data-product="{key}">'
+        f'<button type="button" data-preview="{key}" aria-controls="menu-detail"'
+        f' aria-pressed="false">{product_photo(product)}<span class="menu-name">{name}</span></button>'
+        f'<noscript><p>{escape(product["d"])}</p></noscript></article>'
+    )
 
 
 def build(out: Path = OUT) -> None:
+    out.mkdir(parents=True, exist_ok=True)
     for name in PUBLIC_FILES:
         target = out / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, target)
-    for name in PUBLIC_DIRS:
-        shutil.copytree(ROOT / name, out / name, dirs_exist_ok=True)
-    for name in STAFF_PREVIEW_FILES:
+    shutil.copytree(ROOT / "assets/fonts", out / "assets/fonts", dirs_exist_ok=True)
+    for name in (*STAFF_PREVIEW_FILES, *OLD_STOREFRONT_FILES):
         (out / name).unlink(missing_ok=True)
-
-    source = (ROOT / "index.html").read_text(encoding="utf-8")
-    page = re.sub(r"<!-- live:start -->.*?<!-- live:end -->", "", source, flags=re.S)
-    page = page.replace("<body>", "<body data-catalog-only>")
-    page = page.replace(
-        "<!-- catalog:subtitle -->",
-        '<p id="sub">Explora panes, pasteles y bebidas en nuestro catálogo de muestra.</p>',
-    ).replace(
-        "<!-- catalog:noscript -->",
-        '<noscript><p class="noscript-note">Activa JavaScript para explorar el catálogo.</p></noscript>',
-    )
-    page = page.replace(
-        "Pan recién horneado. Pide en línea y recoge en tienda o recibe en casa.",
-        "Explora el catálogo de muestra de El Horno Panadería.",
-    ).replace(
-        "Pan recién horneado para recoger o a domicilio.",
-        "Panes, pasteles y bebidas de El Horno Panadería.",
-    )
-    (out / "index.html").write_text(page, encoding="utf-8")
+    if out.resolve() != OUT.resolve():
+        for name in ("tienda.css", "tienda.js", "contact.json"):
+            shutil.copy2(OUT / name, out / name)
 
     seed = json.loads((ROOT / "seed.json").read_text(encoding="utf-8"))
-    public_fields = ("id", "n", "c", "p", "l", "e", "d", "i", "a", "w")
-    products = [{key: product[key] for key in public_fields if key in product}
-                for product in seed["products"]]
-    data = json.dumps({"products": products, "site": {}}, ensure_ascii=False)
-    shared = (ROOT / "store.js").read_text(encoding="utf-8")
-    helpers = shared[:shared.index("let state=")]
-    media = shared[shared.index("const brand="):shared.index("// Un encabezado")]
-    focus = shared[shared.index("function focusKey("):shared.index("function rerender(")]
-    dialogs = shared[shared.index("document.addEventListener('click',e=>{const close"):]
-
-    catalog = f"""// Catálogo de muestra. No conecta a la API.
-{helpers}
-const catalog = {data};
-const DB = {{ready: Promise.resolve(), get: () => catalog}};
-function hub(page) {{ document.body.dataset.page = page }}
-{focus}
-{media}
-{dialogs}"""
-    (out / "store.js").write_text(catalog, encoding="utf-8")
+    public_fields = ("id", "n", "c", "p", "l", "d", "i", "a", "w")
+    products = [{key: product[key] for key in public_fields} for product in seed["products"]]
+    categories = dict.fromkeys(product["c"] for product in products)
+    options = "".join(f'<option>{escape(category)}</option>' for category in categories)
+    menu_categories = "".join(
+        f'<button type="button" data-category="{escape(category)}" aria-pressed="false">{escape(category)}</button>'
+        for category in categories
+    )
+    details = [product | {"photo": PHOTOS.get(product["id"])} for product in products]
+    data = json.dumps(details, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    page = Template((SOURCE / "index.html").read_text(encoding="utf-8")).substitute(
+        categories=options, menu_categories=menu_categories,
+        shop_items="\n".join(map(shop_card, products)),
+        menu_items="\n".join(map(menu_card, products)),
+        product_data=data,
+    )
+    (out / "index.html").write_text(page, encoding="utf-8")
     (out / ".nojekyll").touch()
 
 

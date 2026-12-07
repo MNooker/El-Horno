@@ -28,10 +28,10 @@ def main() -> None:
             if (preview / name).exists():
                 raise RuntimeError(f'Archivo del personal publicado: {name}')
         catalog = (preview / 'index.html').read_text()
-        if 'data-catalog-only' not in catalog or '<form' in catalog:
+        if 'id="tienda"' not in catalog or 'id="contacto"' not in catalog or '<form' in catalog:
             raise RuntimeError('GitHub Pages debe incluir solo el catálogo público.')
-        subprocess.run(['node', '--check', str(preview / 'store.js')], check=True)
-        scripts = ['store.js', 'motion.js', 'assets/admin/inventario.js',
+        subprocess.run(['node', '--check', str(preview / 'tienda.js')], check=True)
+        scripts = ['store.js', 'motion.js', 'assets/admin/inventario.js', 'assets/admin/contacto.js',
                    *sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'assets/pages').glob('*.js'))]
         for script in scripts:
             subprocess.run(['node', '--check', script], cwd=ROOT, check=True)

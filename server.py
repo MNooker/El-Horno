@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any, NotRequired, TypedDict, TypeVar
 from urllib.parse import parse_qs, unquote, urlparse
 
+from public_contact import ContactError, publish_contact, read_contact
+
 os.environ["TZ"] = "America/Chihuahua"
 if hasattr(time, "tzset"):
     time.tzset()
@@ -704,6 +706,13 @@ class Handler(SimpleHTTPRequestHandler):
             if since == str(s["rev"]):  # nada cambió: respuesta mínima
                 return self.response({"rev": s["rev"], "role": role, "unchanged": True})
             return self.response(view_for(s, role, self.who()[1]))
+        if url.path == "/api/public-contact":
+            if self.role() != "admin":
+                return self.response({"error": "Acceso reservado para Administración."}, 403)
+            try:
+                return self.response(read_contact())
+            except ContactError as error:
+                return self.response({"error": str(error)}, 400)
         if url.path.startswith("/api/") or not static_ok(url.path):
             return self.response({"error": "No encontrado."}, 404)
         path = unquote(url.path)
@@ -769,6 +778,13 @@ class Handler(SimpleHTTPRequestHandler):
             o = next((o for o in s["orders"] if o["id"] == folio and o["phone"] == digits(a.get("phone"))), None)
             require(o is not None, "No encontramos un pedido con ese folio y teléfono.")
             return self.response({k: o.get(k) for k in ("id", "status", "slot", "total", "type", "picked")})
+        if path == "/api/public-contact":
+            if self.role() != "admin":
+                return self.response({"error": "Acceso reservado para Administración."}, 403)
+            try:
+                return self.response(publish_contact(a))
+            except ContactError as error:
+                return self.response({"error": str(error)}, 400)
         require(path == "/api/action", "Ruta no encontrada.")
         order = a.get("order")
         if a.get("action") == "place" and isinstance(order, dict) and order.get("type") != "pos":

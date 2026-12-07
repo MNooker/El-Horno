@@ -1,15 +1,19 @@
 """Pruebas aisladas de negocio, concurrencia, persistencia y acceso HTTP."""
+import base64
 import concurrent.futures
 import json
+import os
 import tempfile
 import threading
 import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
+import public_contact
 import server
 
 
@@ -179,7 +183,13 @@ class HornoTests(unittest.TestCase):
                     self.assertEqual(r.url, base + '/personal.html?modulo=' + path[1:])
                     self.assertEqual(r.headers['Cache-Control'], 'no-store')
                     self.assertIn('noindex', r.headers['X-Robots-Tag'])
+            with self.assertRaises(HTTPError) as ctx:
+                get('/api/public-contact')
+            self.assertEqual(ctx.exception.code, 403)
             post('/api/login', dict(role='caja', password=server.CREDENTIALS['caja']))
+            with self.assertRaises(HTTPError) as ctx:
+                post('/api/public-contact', {})
+            self.assertEqual(ctx.exception.code, 403)
             with client.open(base + '/pos.html') as r:
                 self.assertEqual(r.url, base + '/pos.html')
             with client.open(base + '/%61dmin.html') as r:
@@ -190,6 +200,26 @@ class HornoTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.code,404)
             with self.assertRaises(HTTPError):post('/api/action',dict(action='stock',id='p0',delta=1))
             post('/api/login',dict(role='admin',password=server.CREDENTIALS['admin']));self.assertEqual(get('/api/state')['role'],'admin')
+            contact = {
+                'whatsapp': '+52 555 000 0000',
+                'address': 'Dirección de prueba',
+                'maps': 'https://maps.app.goo.gl/ejemplo',
+            }
+            old_sha = 'a' * 40
+            with patch.dict(os.environ, {public_contact.TOKEN_NAME: 'test-token'}):
+                with patch.object(public_contact, 'github_file') as github:
+                    github.side_effect = [
+                        {'content': base64.b64encode(json.dumps(contact).encode()), 'sha': old_sha},
+                        {'content': {'sha': 'b' * 40}},
+                    ]
+                    self.assertEqual(get('/api/public-contact')['sha'], old_sha)
+                    with self.assertRaises(HTTPError):
+                        post('/api/public-contact', contact | {'maps': 'https://example.org/', 'sha': old_sha})
+                    self.assertEqual(post('/api/public-contact', contact | {'sha': old_sha})['sha'], 'b' * 40)
+                    payload = github.call_args.args[1]
+                    self.assertEqual(payload['sha'], old_sha)
+                    self.assertEqual(payload['branch'], 'main')
+                    self.assertEqual(json.loads(base64.b64decode(payload['content'])), contact)
             oid=post('/api/action',self.order())['id'];post('/api/logout',{})
             with self.assertRaises(HTTPError):post('/api/track',dict(id=oid,phone='0000000000'))
             self.assertEqual(post('/api/track',dict(id=oid,phone='5551234567'))['status'],'new')

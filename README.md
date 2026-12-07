@@ -2,10 +2,21 @@
 
 [Ver demo pública](https://mnooker.github.io/El-Horno/) · [Repositorio](https://github.com/MNooker/El-Horno)
 
-GitHub Pages muestra el catálogo de ejemplo, con búsqueda y fichas de producto.
-Para actualizarlo: `python scripts/build_pages.py`, revisar `docs/` y subir los cambios
-a `main`. Pages publica `main /docs`. Los pedidos y el área del personal se usan
-desde el servidor Python.
+GitHub Pages muestra Inicio, Tienda, Menú y Contacto en una sola página. El catálogo
+y la bolsa son de muestra. Para actualizarlos, ejecuta `python scripts/build_pages.py`,
+revisa `docs/` y sube los cambios a `main`. Los pedidos reales y el área del personal
+se usan desde el servidor Python.
+
+### Cambiar el contacto público
+
+En **Administración → Sitio web → Contacto de la tienda pública** puedes editar
+el WhatsApp, el texto de la dirección y el enlace de Google Maps. Para habilitar
+**Publicar contacto**, configura `HORNO_PAGES_CONTACT_TOKEN` en el entorno del
+servidor con un token de GitHub de permisos detallados, limitado a El-Horno y
+con acceso de lectura y escritura a **Contents**. El token se usa solo en el
+servidor. El panel modifica `docs/contact.json` en `main` y Pages publica el cambio.
+Sin esa conexión, **Descargar configuración** genera el archivo para subirlo
+a GitHub desde una cuenta autorizada.
 
 Web de pedidos, punto de venta, administración y reparto con servidor Python y base SQLite en esta PC. No necesita instalar paquetes de Python ni servicios de base de datos adicionales.
 

@@ -13,6 +13,11 @@ GSAP y ScrollTrigger solo en la landing: presentación por transformaciones y en
 
 Los diálogos nativos tienen entrada/salida breve por CSS para dar continuidad espacial. Con teclado y movimiento reducido el cambio es inmediato. No se animan números, inventario ni listas que se actualizan durante las operaciones de caja o reparto. No hay Three.js ni WebGL: no aportan información para elegir o comprar pan.
 
+En la publicación de Pages, las cuatro vistas se abren mediante navegación de
+fragmentos. Esa interfaz conserva el recorte de croissant y la fotografía
+ilustrativa de la fachada, y usa GSAP solo para presentar el Inicio. El menú,
+la paginación y la navegación con movimiento reducido funcionan sin animación.
+
 ## Herramientas de diseño
 
 Se aplicaron High End Visual Design, Awwwards Quality Sites, Building Animations, Creative Strategy y Typography Director. Se comprobó Superdesign CLI 0.14.0, pero no hay sesión autenticada; no se creó ni se atribuye un lienzo remoto de Superdesign.

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f4e9">
+  <meta name="description" content="Descubre la tienda, el menú y la ubicación de El Horno Panadería Artesanal.">
+  <title>El Horno · Panadería artesanal</title>
+  <link rel="icon" href="assets/logo.jpeg">
+  <link rel="stylesheet" href="tienda.css">
+  <script defer src="assets/vendor/gsap.min.js"></script>
+  <script defer src="tienda.js"></script>
+</head>
+<body>
+  <a class="skip" href="#contenido">Ir al contenido</a>
+  <header class="site-header">
+    <a class="wordmark" href="#inicio" aria-label="El Horno, inicio">
+      <span class="logomark" aria-hidden="true"><img src="assets/logo.jpeg" width="120" height="120" alt=""></span>
+      <span><strong>El Horno</strong><small>Panadería artesanal</small></span>
+    </a>
+    <nav class="main-nav" aria-label="Navegación principal">
+      <a href="#inicio">Inicio</a>
+      <a href="#tienda">Tienda</a>
+      <a href="#menu">Menú</a>
+      <a href="#contacto">Contacto</a>
+    </nav>
+  </header>
+
+  <main id="contenido" tabindex="-1">
+    <section class="view home" id="inicio" aria-labelledby="inicio-titulo">
+      <div class="hero-copy">
+        <h1 id="inicio-titulo" tabindex="-1">La vida sabe<br>mejor con pan.</h1>
+        <p>Pan artesanal, pasteles y café para ese antojo de hoy.</p>
+        <div class="hero-actions">
+          <a class="pill primary arrow" href="#tienda">Encuentra tu favorito</a>
+          <a class="text-link arrow" href="#menu">Ver nuestro menú</a>
+        </div>
+        <p class="hero-contact">¿Tienes alguna duda o sugerencia? <a href="#contacto">Ponte en contacto.</a></p>
+      </div>
+      <figure class="hero-figure">
+        <div class="hero-frame">
+          <span class="food-photo photo-0" role="img" aria-label="Croissant de mantequilla sobre un mantel"></span>
+          <span class="hero-label" aria-hidden="true">El arte de<br><em>hacerlo<br>con calma.</em></span>
+        </div>
+        <figcaption><span>Capas de paciencia.<br>Un bocado de felicidad.</span><span>El Horno<br><em>de cada día.</em></span></figcaption>
+      </figure>
+    </section>
+
+    <section class="view shop" id="tienda" aria-labelledby="tienda-titulo">
+      <div class="view-head">
+        <div><h1 id="tienda-titulo" tabindex="-1">Tienda en línea</h1><p>Explora los productos y arma tu bolsa de muestra.</p></div>
+        <button type="button" class="pill primary" id="bag-open" data-enhanced>Mi bolsa <span id="bag-count">0</span></button>
+      </div>
+      <div class="shop-tools" data-enhanced>
+        <label class="sr-only" for="shop-search">Buscar productos</label>
+        <input id="shop-search" type="search" placeholder="Busca pan, pastel o café">
+        <label class="sr-only" for="shop-category">Categoría de la tienda</label>
+        <select id="shop-category">
+          <option value="">Todo el catálogo</option>
+          $categories
+        </select>
+      </div>
+      <div class="shop-grid" id="shop-items">$shop_items</div>
+      <p class="empty" id="shop-empty" hidden>No encontramos productos con esa búsqueda.</p>
+      <div class="view-bottom">
+        <a class="text-link" href="#menu">Ver nuestro menú</a>
+        <nav class="pager" aria-label="Páginas de productos" data-enhanced>
+          <button type="button" id="shop-prev">Anterior</button>
+          <span id="shop-page" aria-live="polite"></span>
+          <button type="button" id="shop-next">Siguiente</button>
+        </nav>
+      </div>
+    </section>
+
+    <section class="view menu" id="menu" aria-labelledby="menu-titulo">
+      <div class="view-head"><div><h1 id="menu-titulo" tabindex="-1">Nuestro menú</h1><p>Elige una categoría para conocer lo que sale del horno.</p></div></div>
+      <div class="menu-layout">
+        <div class="menu-navigation" data-enhanced>
+          <p class="menu-label" id="menu-category-label">Categorías</p>
+          <div class="menu-categories" role="group" aria-labelledby="menu-category-label">$menu_categories</div>
+          <label class="menu-select">Categoría<select id="menu-category">$categories</select></label>
+        </div>
+        <div class="menu-items" id="menu-items">$menu_items</div>
+        <aside class="menu-preview" id="menu-detail" aria-label="Ficha de producto" data-enhanced>
+          <div id="menu-photo"></div>
+          <div class="preview-copy">
+            <h2 id="menu-product"></h2>
+            <p id="menu-description"></p>
+            <dl id="menu-facts"></dl>
+          </div>
+        </aside>
+      </div>
+      <div class="view-bottom">
+        <a class="text-link" href="#inicio">Volver al inicio</a>
+        <a class="pill primary arrow" href="#tienda">Ir a la tienda</a>
+      </div>
+    </section>
+
+    <section class="view contact" id="contacto" aria-labelledby="contacto-titulo">
+      <div class="contact-copy">
+        <h1 id="contacto-titulo" tabindex="-1">Contacto</h1>
+        <p>¿Tienes una duda o sugerencia? Escríbenos. También puedes ubicar la panadería antes de visitarnos.</p>
+        <div class="contact-info">
+          <div><h2>WhatsApp</h2><p id="contact-phone"></p></div>
+          <div><h2>Dirección</h2><p id="contact-address">Cargando ubicación…</p></div>
+        </div>
+        <div class="hero-actions">
+          <a class="pill primary arrow" id="contact-whatsapp" target="_blank" rel="noopener noreferrer" hidden>Enviar WhatsApp</a>
+          <a class="text-link arrow" id="contact-maps" target="_blank" rel="noopener noreferrer" hidden>Ver en Google Maps</a>
+        </div>
+        <p id="contact-error" role="status" hidden>No pudimos cargar los datos de contacto. <button type="button" id="contact-retry">Reintentar</button></p>
+        <noscript><p>Activa JavaScript para consultar el contacto actualizado.</p></noscript>
+      </div>
+      <figure class="contact-figure">
+        <img src="assets/store.jpeg" width="1536" height="1152" alt="Imagen ilustrativa de la fachada de El Horno" loading="lazy">
+        <figcaption>El Horno · Panadería artesanal</figcaption>
+      </figure>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <span>El Horno · Panadería artesanal</span>
+    <span>Catálogo e imágenes ilustrativos</span>
+  </footer>
+
+  <dialog class="bag" id="bag" aria-labelledby="bag-title">
+    <div class="bag-head"><h2 id="bag-title">Mi bolsa</h2><button class="text-link" type="button" id="bag-close" autofocus>Volver a la tienda</button></div>
+    <div id="bag-items"></div>
+    <div class="bag-total"><span>Subtotal de muestra</span><strong id="bag-total">$$0.00</strong></div>
+    <p>Esta bolsa es de muestra. Para dudas sobre productos, ponte en contacto con El Horno.</p>
+    <a href="#contacto" class="pill primary arrow" id="bag-contact">Ir a Contacto</a>
+  </dialog>
+  <p class="sr-only" id="shop-announcement" role="status"></p>
+  <script type="application/json" id="product-data">$product_data</script>
+</body>
+</html>
