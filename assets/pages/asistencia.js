@@ -26,10 +26,10 @@ const Attendance = (() => {
     const plan = r.shift ? `${r.shift.starts.slice(11)}–${r.shift.ends.slice(11)}${r.shift.starts.slice(0, 10) !== r.shift.ends.slice(0, 10) ? ' (+1 día)' : ''}` : '—';
     const exit = r.exit ? hm(r.exit) + (r.exit.slice(0, 10) !== r.entry.slice(0, 10) ? ` · ${dm(r.exit)}` : '') : (r.entry ? 'Pendiente' : '—');
     const breaks = r.breaks.map(b => `${hm(b.start)}–${b.end ? hm(b.end) : 'en curso'}`).join('<br>') || '—';
-    return `<tr><th scope="row">${esc(r.employee.name)}<br><small class="muted">${ROLE[r.employee.role]}</small></th><td>${plan}</td>
-      <td>${r.entry ? hm(r.entry) : 'Sin entrada'}</td><td>${exit}</td><td>${breaks}${r.breaks.length ? `<br><small>${minutes(r.breakSeconds)}</small>` : ''}</td>
-      <td>${r.open ? 'Pendiente' : minutes(r.workedSeconds)}</td><td>${flags(r.flags) || '—'}</td>
-      <td>${r.events.length ? `<details><summary>${r.events.length} movimiento${r.events.length === 1 ? '' : 's'}</summary><ul class="att-events">${r.events.map(eventItem).join('')}</ul></details>` : '—'}</td></tr>`;
+    return `<tr><th scope="row">${esc(r.employee.name)}<br><small class="muted">${ROLE[r.employee.role]}</small></th><td data-label="Programado">${plan}</td>
+      <td data-label="Entrada">${r.entry ? hm(r.entry) : 'Sin entrada'}</td><td data-label="Salida">${exit}</td><td data-label="Descansos">${breaks}${r.breaks.length ? `<br><small>${minutes(r.breakSeconds)}</small>` : ''}</td>
+      <td data-label="Trabajado">${r.open ? 'Pendiente' : minutes(r.workedSeconds)}</td><td data-label="Revisión">${flags(r.flags) || '—'}</td>
+      <td data-label="Movimientos">${r.events.length ? `<details><summary>${r.events.length} movimiento${r.events.length === 1 ? '' : 's'}</summary><ul class="att-events">${r.events.map(eventItem).join('')}</ul></details>` : '—'}</td></tr>`;
   }
 
   function render() {
