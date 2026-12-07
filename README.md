@@ -2,10 +2,14 @@
 
 [Ver demo pública](https://mnooker.github.io/El-Horno/) · [Repositorio](https://github.com/MNooker/El-Horno)
 
-GitHub Pages muestra Inicio, Tienda, Menú y Contacto en una sola página. El catálogo
-y la bolsa son de muestra. Para actualizarlos, ejecuta `python scripts/build_pages.py`,
-revisa `docs/` y sube los cambios a `main`. Los pedidos reales y el área del personal
-se usan desde el servidor Python.
+GitHub Pages muestra Inicio, Tienda, Menú y Contacto, y prepara solicitudes de
+pedido por WhatsApp. Para actualizar la publicación, ejecuta
+`python scripts/build_pages.py`, revisa `docs/` y sube los cambios a `main`.
+Las operaciones del personal se realizan en el servidor Python.
+
+Las [tarjetas QR](https://mnooker.github.io/El-Horno/assets/impresos/El-Horno-Tarjetas-QR.pdf) se descargan también desde Administración.
+Son diez tarjetas recortables en una hoja carta. Para regenerarlas, ejecuta
+`python scripts/build_client_cards.py` con ReportLab instalado y vuelve a construir Pages.
 
 ### Cambiar el contacto público
 
@@ -28,6 +32,7 @@ FastAPI y Expo están documentados como destino de migración, todavía no imple
 ## Abrir
 
 - En esta PC: http://localhost:8000/
+- Usa [Acceso del personal](https://mnooker.github.io/El-Horno/acceso/) para abrir los módulos con la IP o el dominio del servidor.
 - Desde otro dispositivo en la misma red Wi-Fi: `http://<IP-de-tu-equipo>:8000/` (arranca con `HORNO_HOST=0.0.0.0` si hace falta).
 - Personal: agrega `/personal.html` a la dirección del servidor. Elige el perfil y
   el sistema abre su módulo. Administración puede navegar entre los tres.

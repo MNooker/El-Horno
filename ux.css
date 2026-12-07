@@ -156,3 +156,5 @@ body[data-catalog-only] .top .links a {
   .staff-connection { order: 2; margin-inline-start: 0; }
   .staff-logout { margin-inline-start: auto; }
 }
+
+.photo.photo-product { background-image: none; object-fit: cover; }

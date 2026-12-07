@@ -13,6 +13,7 @@ OUT = ROOT / "docs"
 SOURCE = ROOT / "public-site"
 PUBLIC_FILES = (
     "assets/logo.jpeg", "assets/products.png", "assets/store.jpeg",
+    "assets/impresos/El-Horno-Tarjetas-QR.pdf",
     "assets/vendor/gsap.min.js", "assets/icons/storefront.svg", "assets/icons/SOURCES.txt",
 )
 STAFF_PREVIEW_FILES = (
@@ -23,14 +24,15 @@ STAFF_PREVIEW_FILES = (
 OLD_STOREFRONT_FILES = (
     "app.css", "premium.css", "ux.css", "motion.js", "store.js", "assets/pages/shop.js",
 )
-PHOTOS = {"p0": 0, "p1": 2, "p2": 4, "p4": 1, "p5": 1, "p6": 3, "p7": 5}
+PRODUCT_PHOTOS = Path("assets/productos")
 
 
 def product_photo(product: dict) -> str:
-    photo = PHOTOS.get(product["id"])
+    photo = product["photo"]
     if photo is None:
         return f'<span class="food-placeholder" aria-hidden="true">{escape(product["c"])}</span>'
-    return f'<span class="food-photo photo-{photo}" aria-hidden="true"></span>'
+    return (f'<img class="food-photo" src="{escape(photo)}" width="380" height="506"'
+            ' alt="" loading="lazy" decoding="async">')
 
 
 def photo_button(product: dict, caption: str = "") -> str:
@@ -74,23 +76,26 @@ def build(out: Path = OUT) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, target)
     shutil.copytree(ROOT / "assets/fonts", out / "assets/fonts", dirs_exist_ok=True)
+    shutil.copytree(ROOT / PRODUCT_PHOTOS, out / PRODUCT_PHOTOS, dirs_exist_ok=True)
     for name in (*STAFF_PREVIEW_FILES, *OLD_STOREFRONT_FILES):
         (out / name).unlink(missing_ok=True)
     if out.resolve() != OUT.resolve():
-        for name in ("tienda.css", "tienda.js", "contact.json"):
+        for name in ("tienda.css", "tienda.js", "acceso.js", "contact.json"):
             shutil.copy2(OUT / name, out / name)
 
     seed = json.loads((ROOT / "seed.json").read_text(encoding="utf-8"))
     public_fields = ("id", "n", "c", "p", "l", "d", "i", "a", "w")
     products = [{key: product[key] for key in public_fields} for product in seed["products"]]
+    for product in products:
+        photo = PRODUCT_PHOTOS / f'{product["id"]}.webp'
+        product["photo"] = photo.as_posix() if (ROOT / photo).is_file() else None
     categories = dict.fromkeys(product["c"] for product in products)
     options = "".join(f'<option>{escape(category)}</option>' for category in categories)
     menu_categories = "".join(
         f'<button type="button" data-category="{escape(category)}" aria-pressed="false">{escape(category)}</button>'
         for category in categories
     )
-    details = [product | {"photo": PHOTOS.get(product["id"])} for product in products]
-    data = json.dumps(details, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    data = json.dumps(products, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     page = Template((SOURCE / "index.html").read_text(encoding="utf-8")).substitute(
         categories=options, menu_categories=menu_categories,
         shop_items="\n".join(map(shop_card, products)),
@@ -100,6 +105,13 @@ def build(out: Path = OUT) -> None:
         script_revision=sha256((out / "tienda.js").read_bytes()).hexdigest()[:12],
     )
     (out / "index.html").write_text(page, encoding="utf-8")
+    access = Template((SOURCE / "acceso.html").read_text(encoding="utf-8")).substitute(
+        style_revision=sha256((out / "tienda.css").read_bytes()).hexdigest()[:12],
+        access_revision=sha256((out / "acceso.js").read_bytes()).hexdigest()[:12],
+    )
+    access_dir = out / "acceso"
+    access_dir.mkdir(exist_ok=True)
+    (access_dir / "index.html").write_text(access, encoding="utf-8")
     (out / ".nojekyll").touch()
 
 

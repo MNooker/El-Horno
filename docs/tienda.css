@@ -66,7 +66,7 @@ h1:focus, main:focus { outline: none; }
   position: fixed; inset: .5rem auto auto .5rem; z-index: 5;
   background: var(--surface); padding: .65rem 1rem;
 }
-.site-header, .view {
+.site-header, .view, .staff-access {
   inline-size: min(100%, var(--width));
   margin-inline: auto;
   padding-inline: var(--gutter);
@@ -196,24 +196,11 @@ h1, h2 { font-family: var(--serif); font-weight: 600; line-height: .96; letter-s
 .hero-frame { position: relative; border: .5rem solid var(--photo-mat); border-radius: .7rem; }
 .food-photo {
   display: block;
-  position: relative;
-  overflow: hidden;
+  inline-size: 100%;
+  object-fit: cover;
   background: var(--photo-mat);
 }
-.food-photo::before {
-  content: "";
-  position: absolute;
-  inset: 50% 0 auto;
-  aspect-ratio: 1;
-  transform: translateY(-50%);
-  background: url("assets/products.png") var(--photo-position, 0 0) / 300% 200% no-repeat;
-}
-.photo-1 { --photo-position: 50% 0; }
-.photo-2 { --photo-position: 100% 0; }
-.photo-3 { --photo-position: 0 100%; }
-.photo-4 { --photo-position: 50% 100%; }
-.photo-5 { --photo-position: 100% 100%; }
-.hero-frame .food-photo { aspect-ratio: 1; border-radius: .2rem; }
+.hero-frame .food-photo { block-size: auto; aspect-ratio: 1; border-radius: .2rem; }
 .hero-label {
   position: absolute;
   inset: 7% .25rem auto auto;
@@ -249,7 +236,7 @@ input[type="search"], select {
   background: transparent;
   text-align: start;
 }
-.product-trigger:is(:hover, [data-peeking]) .food-photo::before { transform: translateY(-50%) scale(1.035); }
+.product-trigger:is(:hover, [data-peeking]) .food-photo { transform: scale(1.035); }
 .product-trigger { -webkit-tap-highlight-color: transparent; }
 .product-trigger:active { background: #eee0d1; }
 .product-trigger:focus-visible { outline-offset: -3px; }
@@ -482,5 +469,18 @@ html:has(.product-dialog[open], .bag[open]) { overflow: hidden; }
 }
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .pill, .quiet-action, .add, .quantity, .menu-categories button, .main-nav a { transition: background-color .14s ease, color .14s ease; }
-  .product-trigger .food-photo::before { transition: transform .17s ease-out; }
+  .product-trigger .food-photo { transition: transform .17s ease-out; }
+}
+
+.staff-access { padding-block: clamp(1.5rem, 7svh, 4rem); }
+.staff-access h1 { font-size: clamp(2.75rem, 7vw, 5rem); }
+.staff-access p { color: var(--muted); max-inline-size: 58ch; margin-block-start: .75rem; }
+.access-form { display: grid; grid-template-columns: minmax(0, 25rem) auto; gap: .45rem .65rem; justify-content: start; align-items: end; margin-block: 1.2rem .6rem; }
+.access-form label { grid-column: 1 / -1; font-weight: 600; }
+.access-form input { min-inline-size: 0; min-block-size: 44px; border: 1px solid var(--rule); border-radius: .7rem; background: var(--surface); padding-inline: .8rem; }
+.access-links { margin-block-start: .85rem; display: flex; flex-wrap: wrap; gap: .55rem; }
+.staff-access .access-error { color: var(--rust-dark); }
+@media (max-width: 480px) {
+  .access-form { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
+  .access-form label { grid-column: auto; }
 }

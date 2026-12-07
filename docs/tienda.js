@@ -112,10 +112,13 @@
   function renderProduct(target, product, titleId) {
     const container = $('[data-product-info]', target);
     container.replaceChildren();
-    if (product.photo !== null) {
-      const photo = document.createElement('div');
-      photo.className = 'food-photo photo-' + product.photo;
-      photo.setAttribute('aria-hidden', 'true');
+    if (product.photo) {
+      const photo = document.createElement('img');
+      photo.className = 'food-photo';
+      photo.alt = product.n;
+      photo.width = 380;
+      photo.height = 506;
+      photo.src = product.photo;
       container.append(photo);
     } else if (titleId) {
       const placeholder = document.createElement('div');

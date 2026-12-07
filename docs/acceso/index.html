@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#f8f4e9">
+  <title>Acceso del personal · El Horno</title>
+  <link rel="stylesheet" href="../tienda.css?v=a2fc6c4e9bc2">
+  <script defer src="../acceso.js?v=f7b2c8baa6ca"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="wordmark" href="../">
+      <span class="logomark" aria-hidden="true"><img src="../assets/logo.jpeg" width="120" height="120" alt=""></span>
+      <span><strong>El Horno</strong><small>Panadería artesanal</small></span>
+    </a>
+  </header>
+  <main class="staff-access">
+    <div>
+      <h1>Acceso del personal</h1>
+      <p>Usa la dirección del equipo que ejecuta El Horno. Si es una IP local, conecta tu celular a la misma red Wi-Fi que ese equipo.</p>
+      <form class="access-form">
+        <label for="staff-server">IP o dirección del servidor</label>
+        <input id="staff-server" type="text" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="access-feedback" placeholder="IP de la computadora o dominio" required>
+        <button class="pill primary" type="submit">Mostrar accesos</button>
+      </form>
+      <p class="access-error" role="status" id="access-feedback" hidden></p>
+      <nav class="access-links" aria-label="Módulos del personal" id="staff-links" hidden>
+        <a class="pill primary" data-route="personal.html">Iniciar sesión</a>
+        <a class="pill secondary" data-route="pos.html">Caja</a>
+        <a class="pill secondary" data-route="admin.html">Administración</a>
+        <a class="pill secondary" data-route="repartidor.html">Reparto</a>
+      </nav>
+      <noscript><p>Activa JavaScript para construir los accesos con tu dirección.</p></noscript>
+    </div>
+  </main>
+</body>
+</html>

@@ -30,7 +30,8 @@ def main() -> None:
         catalog = (preview / 'index.html').read_text()
         if 'id="tienda"' not in catalog or 'id="contacto"' not in catalog or '<form' in catalog:
             raise RuntimeError('GitHub Pages debe incluir solo el catálogo público.')
-        subprocess.run(['node', '--check', str(preview / 'tienda.js')], check=True)
+        for script in ('tienda.js', 'acceso.js'):
+            subprocess.run(['node', '--check', str(preview / script)], check=True)
         scripts = ['store.js', 'motion.js', 'assets/admin/inventario.js', 'assets/admin/contacto.js',
                    *sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'assets/pages').glob('*.js'))]
         for script in scripts:

@@ -59,7 +59,9 @@ const DB={
 };
 async function place(order){order.expectedPrices=Object.fromEntries(Object.keys(order.cart).map(id=>[id,state.products.find(p=>p.id===id).p]));return (await DB.action('place',{order})).id}
 const brand=()=>`<a class="brand" href="index.html"><span class="brand-mark"><img src="assets/logo.jpeg" alt=""></span><span>EL HORNO<small>PANADERÍA ARTESANAL</small></span></a>`;
-const photo=p=>{const id=Number(p.id.slice(1)),ix={0:0,1:2,2:4,4:1,5:1,6:3,7:5}[id];return ix!==undefined?`<span class="photo i${ix}" role="img" aria-label="Imagen ilustrativa de ${esc(p.n)}"></span>`:`<span class="product-fallback" data-cat="${esc(p.c)}" data-emoji="${esc(p.e||'🍞')}" aria-hidden="true"></span>`};
+const photo = product => /^p(?:[0-9]|1[0-5])$/.test(product.id)
+ ? `<img class="photo photo-product" src="assets/productos/${product.id}.webp" alt="" width="380" height="506" loading="lazy">`
+ : `<span class="product-fallback" data-cat="${esc(product.c)}" data-emoji="${esc(product.e || '🍞')}" aria-hidden="true"></span>`;
 // Un encabezado de trabajo compartido. La tienda conserva su propia navegación.
 const STAFF_MODULES={
  'admin.html':{role:'admin',profile:'admin',label:'Administración'},

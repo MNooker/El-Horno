@@ -7,6 +7,8 @@ Dirección: «El ritual del pan». Tipografía editorial en tienda y sans en las
 - `assets/icons/`: Solar via Iconify. SVG originales de la biblioteca, sin trazos dibujados por el agente; paquete y versión en SOURCES.txt.
 - `assets/vendor/`: GSAP, ScrollTrigger y Lenis descargados del registro oficial npm. Versiones y archivos de licencia junto al código. No se cargan desde CDN al abrir el sitio.
 
+Las fotografías de los 16 productos en `assets/productos/` se generaron para El Horno y se exportaron a WebP. La compilación copia esos archivos sin recomprimirlos.
+
 ## Movimiento
 
 GSAP y ScrollTrigger solo en la landing: presentación por transformaciones y entrada discreta de títulos. Lenis es el único motor de scroll suave, solo para ratón; no se utiliza Locomotive. Diálogos, tablas y categorías quedan fuera del scroll suave. El modo de movimiento reducido destruye Lenis y los contextos de GSAP y restaura los títulos originales; la salida de la página libera observadores y ticker. Se mantienen la primera imagen y las llamadas a la acción utilizables desde el primer fotograma.
