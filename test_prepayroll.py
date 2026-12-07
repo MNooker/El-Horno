@@ -190,6 +190,12 @@ class PrepayrollTests(unittest.TestCase):
                 with self.assertRaises(sqlite3.DatabaseError, msg=sql):
                     db.execute(sql)
 
+    def test_a_period_reads_the_attendance_once_not_once_per_day(self):
+        with patch.object(server, 'load_attendance', wraps=server.load_attendance) as load:
+            view = self.view('2026-12-01', '2026-12-30')
+        self.assertEqual(load.call_count, 1)
+        self.assertEqual([x['day'] for x in view['lines'] if x['kind'] == 'worked'], ['2026-12-02'])
+
     def test_same_request_id_returns_the_original_approval(self):
         first = self.approve('retry-0001')
         again = self.approve('retry-0001')

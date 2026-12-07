@@ -660,9 +660,83 @@ def correct_attendance(db: sqlite3.Connection, a: dict[str, Any], actor: dict[st
     return attendance_status(db, owner[0])
 
 
+def load_attendance(db: sqlite3.Connection, employee: int | None = None) -> dict[str, Any]:
+    """Datos para armar jornadas: movimientos por persona, correcciones, personas y turnos (de todos o de un empleado)."""
+    db.row_factory = sqlite3.Row  # las filas se leen por nombre
+    history: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for c in db.execute("SELECT * FROM attendance_corrections ORDER BY id"):
+        history[c["event_id"]].append({"from": local_iso(c["old_at"]), "to": local_iso(c["new_at"]), "reason": c["reason"],
+                                       "by": c["corrected_by"], "at": local_iso(c["corrected_at"])})
+    shifts: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    where, args = ("WHERE employee_id=?", (employee,)) if employee is not None else ("", ())
+    for r in db.execute(f"SELECT id,employee_id,starts,ends FROM shifts {where}", args):
+        shifts[r["employee_id"]].append({
+            "id": r["id"], "starts": r["starts"], "ends": r["ends"],
+            "start": datetime.fromisoformat(r["starts"]).replace(tzinfo=LOCAL_TZ),
+            "end": datetime.fromisoformat(r["ends"]).replace(tzinfo=LOCAL_TZ)})
+    per_person: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for e in attendance_events(db, employee):
+        per_person[e["employee_id"]].append(e)
+    return {"history": history, "shifts": shifts, "per_person": per_person,
+            "people": {r["id"]: r for r in db.execute("SELECT id,name,role,active FROM employees")}}
+
+
+def group_journeys(events: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    """Movimientos de una persona (en orden) agrupados en jornadas: cada una empieza en una entrada."""
+    journeys: list[dict[str, Any]] = []
+    for e in events:
+        if e["kind"] == "in":
+            journeys.append({"events": [e], "breaks": []})
+            continue
+        journeys[-1]["events"].append(e)
+        if e["kind"] == "break_start":
+            journeys[-1]["breaks"].append([e, None])
+        elif e["kind"] == "break_end":
+            journeys[-1]["breaks"][-1][1] = e
+    return journeys
+
+
+def journey_row(journey: dict[str, Any], employee: int, data: dict[str, Any]) -> tuple[dict[str, Any], int | None]:
+    """Fila de una jornada y el id del turno programado al que se liga (el más cercano a la entrada que se traslape)."""
+    start = datetime.fromisoformat(journey["events"][0]["at"])
+    closed = journey["events"][-1]["kind"] == "out"
+    end = datetime.fromisoformat(journey["events"][-1]["at"]) if closed else None
+    # Una jornada abierta sigue en curso: se liga sin límite superior.
+    fits = [s for s in data["shifts"][employee] if s["start"] < (end or datetime.max.replace(tzinfo=timezone.utc)) and s["end"] > start]
+    shift = min(fits, key=lambda s: (abs(s["start"] - start), s["start"]), default=None)
+    shown = shift["start"].date() if shift else start.astimezone(LOCAL_TZ).date()
+    pause = sum(int((datetime.fromisoformat(b[1]["at"]) - datetime.fromisoformat(b[0]["at"])).total_seconds())
+                for b in journey["breaks"] if b[1])
+    flags = ([] if closed else ["open"]) + ([] if shift else ["no_shift"]) + (
+        ["corrected"] if any(e["corrected"] for e in journey["events"]) else [])
+    person = data["people"][employee]
+    return {
+        "day": shown.isoformat(), "employee": {k: person[k] for k in ("id", "name", "role")},
+        "shift": {k: shift[k] for k in ("id", "starts", "ends")} if shift else None,
+        "entry": local_iso(journey["events"][0]["at"]), "exit": local_iso(journey["events"][-1]["at"]) if closed else None,
+        "breaks": [{"start": local_iso(b[0]["at"]), "end": local_iso(b[1]["at"]) if b[1] else None} for b in journey["breaks"]],
+        "breakSeconds": pause,
+        "workedSeconds": int((end - start).total_seconds()) - pause if end else None,
+        "open": not closed, "flags": flags, "events": [event_view(e, data["history"]) for e in journey["events"]],
+    }, shift["id"] if shift else None
+
+
+def attendance_journeys(db: sqlite3.Connection, employee: int | None = None) -> tuple[list[dict[str, Any]], set[int], dict[str, Any]]:
+    """Todas las jornadas con su turno: no dependen del día que se mire, así que se calculan una sola vez."""
+    data = load_attendance(db, employee)
+    rows: list[dict[str, Any]] = []
+    linked: set[int] = set()
+    for person, events in data["per_person"].items():
+        for journey in group_journeys(events):
+            row, shift_id = journey_row(journey, person, data)
+            rows.append(row)
+            if shift_id is not None:
+                linked.add(shift_id)
+    return rows, linked, data
+
+
 def attendance_day(db: sqlite3.Connection, day_text: str | None) -> dict[str, Any]:
     """Vista diaria. Una jornada va con su turno; un turno nocturno cuenta en el día en que empezó."""
-    now = utcnow()
     if day_text:
         require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day_text), "Escribe una fecha válida.")
         try:
@@ -670,62 +744,10 @@ def attendance_day(db: sqlite3.Connection, day_text: str | None) -> dict[str, An
         except ValueError as error:
             raise Invalid("La fecha no existe.") from error
     else:
-        day = now.astimezone(LOCAL_TZ).date()
-    events = attendance_events(db)
-    history: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for c in db.execute("SELECT * FROM attendance_corrections ORDER BY id"):
-        history[c["event_id"]].append({"from": local_iso(c["old_at"]), "to": local_iso(c["new_at"]), "reason": c["reason"],
-                                       "by": c["corrected_by"], "at": local_iso(c["corrected_at"])})
-    people = {r["id"]: r for r in db.execute("SELECT id,name,role,active FROM employees")}
-    shifts: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for r in db.execute("SELECT id,employee_id,starts,ends FROM shifts"):
-        shifts[r["employee_id"]].append({
-            "id": r["id"], "starts": r["starts"], "ends": r["ends"],
-            "start": datetime.fromisoformat(r["starts"]).replace(tzinfo=LOCAL_TZ),
-            "end": datetime.fromisoformat(r["ends"]).replace(tzinfo=LOCAL_TZ)})
-    per_person: dict[int, list[sqlite3.Row]] = defaultdict(list)
-    for e in events:
-        per_person[e["employee_id"]].append(e)
-
-    rows: list[dict[str, Any]] = []
-    linked: set[int] = set()
-    for employee, own in per_person.items():
-        journeys: list[dict[str, Any]] = []
-        current = None
-        for e in own:
-            if e["kind"] == "in":
-                current = {"events": [e], "breaks": []}
-                journeys.append(current)
-            else:
-                current["events"].append(e)
-                if e["kind"] == "break_start":
-                    current["breaks"].append([e, None])
-                elif e["kind"] == "break_end":
-                    current["breaks"][-1][1] = e
-        for j in journeys:
-            start = datetime.fromisoformat(j["events"][0]["at"])
-            closed = j["events"][-1]["kind"] == "out"
-            end = datetime.fromisoformat(j["events"][-1]["at"]) if closed else None
-            # Una jornada abierta sigue en curso: se liga sin límite superior.
-            fits = [s for s in shifts[employee] if s["start"] < (end or datetime.max.replace(tzinfo=timezone.utc)) and s["end"] > start]
-            shift = min(fits, key=lambda s: (abs(s["start"] - start), s["start"]), default=None)
-            if shift:
-                linked.add(shift["id"])
-            shown = shift["start"].date() if shift else start.astimezone(LOCAL_TZ).date()
-            pause = sum(int((datetime.fromisoformat(b[1]["at"]) - datetime.fromisoformat(b[0]["at"])).total_seconds())
-                        for b in j["breaks"] if b[1])
-            flags = ([] if closed else ["open"]) + ([] if shift else ["no_shift"]) + (
-                ["corrected"] if any(e["corrected"] for e in j["events"]) else [])
-            rows.append({
-                "day": shown.isoformat(), "employee": {k: people[employee][k] for k in ("id", "name", "role")},
-                "shift": {k: shift[k] for k in ("id", "starts", "ends")} if shift else None,
-                "entry": local_iso(j["events"][0]["at"]), "exit": local_iso(j["events"][-1]["at"]) if closed else None,
-                "breaks": [{"start": local_iso(b[0]["at"]), "end": local_iso(b[1]["at"]) if b[1] else None} for b in j["breaks"]],
-                "breakSeconds": pause,
-                "workedSeconds": int((end - start).total_seconds()) - pause if end else None,
-                "open": not closed, "flags": flags, "events": [event_view(e, history) for e in j["events"]],
-            })
-    for employee, plan in shifts.items():
+        day = utcnow().astimezone(LOCAL_TZ).date()
+    rows, linked, data = attendance_journeys(db)
+    people, per_person = data["people"], data["per_person"]
+    for employee, plan in data["shifts"].items():
         for s in plan:
             if s["id"] not in linked and s["start"].date() == day:
                 rows.append({"day": day.isoformat(), "employee": {k: people[employee][k] for k in ("id", "name", "role")},
@@ -758,7 +780,7 @@ def prepayroll_view(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]
     starts, ends = staff_date(a.get("starts"), False), staff_date(a.get("ends"), False)
     first, last = date.fromisoformat(starts), date.fromisoformat(ends)
     require(first <= last, "El fin del periodo debe ser igual o posterior al inicio.")
-    require((last - first).days < 31, "El periodo no puede pasar de 31 días.")  # shortcut: attendance_day por día; acotar si crece
+    require((last - first).days < 31, "El periodo no puede pasar de 31 días.")
     saved = db.execute("SELECT id,starts,ends,detail FROM prepayrolls WHERE employee_id=? AND starts<=? AND ends>=?",
                        (employee, ends, starts)).fetchone()
     if saved:
@@ -772,9 +794,12 @@ def prepayroll_view(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]
     claimed = {r[0] for r in db.execute("SELECT order_id FROM prepayroll_deliveries")}
     lines: list[dict[str, Any]] = []
     blockers: list[str] = []
+    worked: dict[str, list[dict[str, Any]]] = defaultdict(list)  # jornadas del empleado por día, calculadas una sola vez
+    for journey in attendance_journeys(db, employee)[0]:
+        worked[journey["day"]].append(journey)
     for offset in range((last - first).days + 1):
         day = (first + timedelta(days=offset)).isoformat()
-        rows = [r for r in attendance_day(db, day)["rows"] if r["employee"]["id"] == employee and r["entry"]]
+        rows = worked[day]
         rate, leave = rate_on(day), absences.get(day)
         if leave and rows:
             blockers.append(f"El {day} tiene permiso y asistencia: Administración debe resolverlo.")
@@ -833,7 +858,7 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
                 "Ese empleado ya tiene un permiso ese día.")
         require(not db.execute("SELECT 1 FROM prepayrolls WHERE employee_id=? AND starts<=? AND ends>=?", (a["employee"], day, day)).fetchone(),
                 "Ese día está en un periodo ya aprobado.")
-        require(not any(r["employee"]["id"] == a["employee"] and r["entry"] for r in attendance_day(db, day)["rows"]),
+        require(not any(r["day"] == day for r in attendance_journeys(db, a["employee"])[0]),
                 "Ese día ya tiene asistencia registrada.")
         require(not paid or db.execute("SELECT 1 FROM shifts WHERE employee_id=? AND starts LIKE ?", (a["employee"], day + "%")).fetchone(),
                 "Un permiso con goce necesita un turno programado ese día.")
