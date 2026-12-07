@@ -386,6 +386,69 @@ def attendance_flows(browser, make, base: str, keys: dict[str, str], data: str) 
     assert overflow <= 0, overflow
 
     assert fetch(admin, base, "staff")[1] == payroll_before, "la asistencia modificó empleados, turnos o nómina"
+    prepayroll_flow(browser, base, keys, admin, ids, ana_ctx)
+
+
+def prepayroll_flow(browser, base: str, keys: dict[str, str], admin: BrowserContext, ids: dict[str, int], outsider: BrowserContext) -> None:
+    """Prenómina: sin tarifa no se aprueba; tarifa + permiso con goce explican cada importe; lo aprobado se conserva."""
+    assert send(admin, base, "staff", action="shift", employee=ids["Marta Producción"], starts="2026-12-04T08:00", ends="2026-12-04T16:00")[0] == 200
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX")
+    page = ctx.new_page()
+    page.goto(base + "/admin.html")
+    page.locator("dialog.login input[name=password]").fill(keys["admin"])
+    page.locator("dialog.login button").click()
+    page.locator('.chip[data-t="pre"]').click()
+    form = page.locator("[data-prepayroll-period]")
+    form.locator("select[name=employee]").select_option(label="Marta Producción")
+    form.locator("input[name=starts]").fill("2026-12-01")
+    form.locator("input[name=ends]").fill("2026-12-07")
+    form.locator("button[type=submit]").click()
+    expect(page.locator("[data-prepayroll-content] [role=alert]")).to_contain_text("No hay tarifa vigente para el 2026-12-06.")
+    expect(page.locator("[data-prepayroll-approve]")).to_be_disabled()
+    rate = page.locator("[data-prepayroll-rate]")
+    rate.locator("input[name=hourly]").fill("120.00")
+    rate.locator("input[name=from]").fill("2026-12-01")
+    rate.locator("button[type=submit]").click()
+    expect(page.locator("[data-prepayroll-status]")).to_have_text("Tarifa guardada.")
+    expect(page.locator("tbody tr", has_text="Trabajado 7 h 34 min × $120.00/h")).to_contain_text("$908.00")
+    leave = page.locator("[data-prepayroll-leave]")
+    leave.locator("input[name=day]").fill("2026-12-04")
+    leave.locator("input[name=reason]").fill("Trámite personal")
+    leave.locator("button[type=submit]").click()
+    expect(page.locator("[data-prepayroll-status]")).to_have_text("Permiso registrado.")
+    expect(page.locator("tbody tr", has_text="Permiso con goce · turno de 8 h 00 min × $120.00/h")).to_contain_text("$960.00")
+    expect(page.locator("tfoot")).to_contain_text("$1,868.00")
+    shot(page, "prenomina-escritorio")
+    page.locator("[data-prepayroll-approve]").click()
+    expect(page.locator("[data-prepayroll-status]")).to_have_text("Prenómina aprobada.")
+    expect(page.locator("[data-prepayroll-approve]")).to_have_count(0)
+    expect(page.locator("[data-prepayroll-content]")).to_contain_text("Aprobada por admin")
+    send(admin, base, "prepayroll", action="rate", employee=ids["Marta Producción"], hourly=999.0, **{"from": "2026-12-02"})
+    page.reload()
+    page.locator('.chip[data-t="pre"]').click()
+    form = page.locator("[data-prepayroll-period]")
+    form.locator("select[name=employee]").select_option(label="Marta Producción")
+    form.locator("input[name=starts]").fill("2026-12-01")
+    form.locator("input[name=ends]").fill("2026-12-07")
+    form.locator("button[type=submit]").click()
+    expect(page.locator("tfoot")).to_contain_text("$1,868.00")
+    assert fetch(outsider, base, "prepayroll?employee=1&starts=2026-12-01&ends=2026-12-07")[0] == 403
+    phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX").new_page()
+    phone.goto(base + "/admin.html")
+    phone.locator("dialog.login input[name=password]").fill(keys["admin"])
+    phone.locator("dialog.login button").click()
+    phone.locator('.chip[data-t="pre"]').click()
+    f2 = phone.locator("[data-prepayroll-period]")
+    f2.locator("select[name=employee]").select_option(label="Marta Producción")
+    f2.locator("input[name=starts]").fill("2026-12-01")
+    f2.locator("input[name=ends]").fill("2026-12-07")
+    f2.locator("button[type=submit]").click()
+    expect(phone.locator("tfoot")).to_contain_text("$1,868.00")
+    overflow = phone.evaluate("document.documentElement.scrollWidth - innerWidth")
+    shot(phone, "prenomina-movil")
+    assert overflow <= 0, overflow
+    note("Prenómina: tarifa conocida + permiso con goce", "Sin tarifa no se aprueba; con tarifa $120/h cada renglón explica su importe; lo aprobado se conserva",
+         "bloqueo «No hay tarifa vigente»; 7 h 34 min × $120.00/h = $908.00 y permiso 8 h × $120.00/h = $960.00 (total $1,868.00); aprobada; una tarifa posterior no la cambia; otro rol: 403; móvil sin desborde")
 
 
 def main() -> int:

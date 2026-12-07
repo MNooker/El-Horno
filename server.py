@@ -16,7 +16,7 @@ import time
 import traceback
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -292,13 +292,36 @@ CREATE TRIGGER IF NOT EXISTS attendance_corrections_keep BEFORE UPDATE ON attend
 BEGIN SELECT RAISE(ABORT, 'Las correcciones no se modifican.'); END;
 CREATE TRIGGER IF NOT EXISTS attendance_corrections_no_delete BEFORE DELETE ON attendance_corrections
 BEGIN SELECT RAISE(ABORT, 'Las correcciones no se borran.'); END;
+-- Prenómina (solo tablas nuevas). Tarifas, permisos y periodos aprobados no se modifican ni se borran.
+CREATE TABLE IF NOT EXISTS pay_rates (
+    id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id),
+    hourly_cents INTEGER NOT NULL CHECK(hourly_cents > 0), effective_from TEXT NOT NULL,
+    created_by TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(employee_id, effective_from)
+);
+CREATE TABLE IF NOT EXISTS absences (
+    id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id),
+    day TEXT NOT NULL, paid INTEGER NOT NULL CHECK(paid IN (0,1)), reason TEXT NOT NULL,
+    created_by TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(employee_id, day)
+);
+CREATE TABLE IF NOT EXISTS prepayrolls (
+    id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id),
+    starts TEXT NOT NULL, ends TEXT NOT NULL, total_cents INTEGER NOT NULL, detail TEXT NOT NULL,
+    approved_by TEXT NOT NULL, approved_at TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, CHECK(starts <= ends)
+);
+CREATE TABLE IF NOT EXISTS prepayroll_deliveries (
+    order_id TEXT PRIMARY KEY, prepayroll_id INTEGER NOT NULL REFERENCES prepayrolls(id)
+);
 """
+LOCKED = ("pay_rates", "absences", "prepayrolls", "prepayroll_deliveries")
 
 
 def initialize() -> None:
     with connect() as db:
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + "".join(
+            f"CREATE TRIGGER IF NOT EXISTS {t}_keep BEFORE UPDATE ON {t} BEGIN SELECT RAISE(ABORT,'Este registro no se modifica.'); END;"
+            f"CREATE TRIGGER IF NOT EXISTS {t}_no_delete BEFORE DELETE ON {t} BEGIN SELECT RAISE(ABORT,'Este registro no se borra.'); END;"
+            for t in LOCKED))
         if not db.execute("SELECT 1 FROM meta").fetchone():
             seed = json.loads((ROOT / "seed.json").read_text())
             # Los pedidos de ejemplo se identifican claramente y reservan sus piezas.
@@ -708,6 +731,123 @@ def attendance_day(db: sqlite3.Connection, day_text: str | None) -> dict[str, An
     }
 
 
+# --------------------------------------------------------------------------- #
+# Prenómina: horas trabajadas × tarifa vigente + permisos + comisión por entrega, todo en servidor
+# --------------------------------------------------------------------------- #
+def pay_cents(rate_cents: int, seconds: int) -> int:
+    """Importe de un renglón: tarifa por hora × tiempo, a centavos (mitad hacia arriba), sin float."""
+    return int((Decimal(rate_cents) * seconds / 3600).quantize(Decimal(1), ROUND_HALF_UP))
+
+
+def prepayroll_view(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]:
+    employee = integer(a.get("employee"), 1, 2**53 - 1)
+    person = db.execute("SELECT id,name,role,username FROM employees WHERE id=?", (employee,)).fetchone()
+    require(person, "Empleado no encontrado.")
+    starts, ends = staff_date(a.get("starts"), False), staff_date(a.get("ends"), False)
+    first, last = date.fromisoformat(starts), date.fromisoformat(ends)
+    require(first <= last, "El fin del periodo debe ser igual o posterior al inicio.")
+    require((last - first).days < 31, "El periodo no puede pasar de 31 días.")  # shortcut: attendance_day por día; acotar si crece
+    saved = db.execute("SELECT id,starts,ends,detail FROM prepayrolls WHERE employee_id=? AND starts<=? AND ends>=?",
+                       (employee, ends, starts)).fetchone()
+    if saved:
+        require((saved[1], saved[2]) == (starts, ends), "Ya hay una prenómina aprobada que se traslapa con ese periodo.")
+        return json.loads(saved[3]) | {"approved": True, "id": saved[0]}
+    rates = [(r[0], r[1]) for r in db.execute(
+        "SELECT effective_from,hourly_cents FROM pay_rates WHERE employee_id=? ORDER BY effective_from", (employee,))]
+    rate_on = lambda day: next((c for f, c in reversed(rates) if f <= day), None)  # noqa: E731
+    absences = {r[0]: r for r in db.execute(
+        "SELECT day,paid,reason FROM absences WHERE employee_id=? AND day BETWEEN ? AND ?", (employee, starts, ends))}
+    claimed = {r[0] for r in db.execute("SELECT order_id FROM prepayroll_deliveries")}
+    lines: list[dict[str, Any]] = []
+    blockers: list[str] = []
+    for offset in range((last - first).days + 1):
+        day = (first + timedelta(days=offset)).isoformat()
+        rows = [r for r in attendance_day(db, day)["rows"] if r["employee"]["id"] == employee and r["entry"]]
+        rate, leave = rate_on(day), absences.get(day)
+        if leave and rows:
+            blockers.append(f"El {day} tiene permiso y asistencia: Administración debe resolverlo.")
+            continue
+        for r in rows:
+            if r["open"]:
+                blockers.append(f"Jornada abierta del {day}: falta la salida.")
+            elif rate is None:
+                blockers.append(f"No hay tarifa vigente para el {day}.")
+            else:
+                lines.append({"kind": "worked", "day": day, "seconds": r["workedSeconds"], "rateCents": rate,
+                              "amountCents": pay_cents(rate, r["workedSeconds"])})
+        if leave:
+            planned = sum(int((datetime.fromisoformat(e) - datetime.fromisoformat(b)).total_seconds())
+                          for b, e in db.execute("SELECT starts,ends FROM shifts WHERE employee_id=? AND starts LIKE ?",
+                                                 (employee, day + "%")))
+            if leave[1] and rate is None:
+                blockers.append(f"No hay tarifa vigente para el permiso del {day}.")
+            else:
+                lines.append({"kind": "leave_paid" if leave[1] else "leave_unpaid", "day": day, "reason": leave[2],
+                              "seconds": planned if leave[1] else 0, "rateCents": rate if leave[1] else None,
+                              "amountCents": pay_cents(rate, planned) if leave[1] else 0})
+    if person[3]:
+        for o in read(db)["orders"]:
+            when = datetime.fromtimestamp(o["completedAt"] / 1000, LOCAL_TZ).date().isoformat() if "completedAt" in o else ""
+            if (o.get("driver") == person[3] and o["type"] == "delivery" and o["status"] == "done"
+                    and not o.get("demo") and starts <= when <= ends and o["id"] not in claimed):
+                lines.append({"kind": "delivery", "day": when, "order": o["id"],
+                              "amountCents": int(Decimal(str(o["driverPay"])) * 100)})  # driverPay quedó congelado al aceptar
+    lines.sort(key=lambda x: (x["day"], x["kind"], x.get("order", "")))
+    return {"employee": {"id": person[0], "name": person[1], "role": person[2]}, "starts": starts, "ends": ends,
+            "lines": lines, "totalCents": sum(x["amountCents"] for x in lines), "blockers": blockers, "approved": False,
+            "rates": [{"from": f, "hourlyCents": c} for f, c in rates],
+            "absences": [{"day": r[0], "paid": bool(r[1]), "reason": r[2]} for r in absences.values()]}
+
+
+def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    if actor["role"] != "admin":
+        raise Forbidden("Acceso reservado para Administración.")
+    op, now = a.get("action"), datetime.now().isoformat(timespec="seconds")
+    if op in ("rate", "absence", "approve"):
+        require(db.execute("SELECT 1 FROM employees WHERE id=?", (integer(a.get("employee"), 1, 2**53 - 1),)).fetchone(), "Empleado no encontrado.")
+    if op == "rate":
+        hourly, since = money(a.get("hourly")), staff_date(a.get("from"), False)
+        require(hourly > 0, "Escribe una tarifa por hora mayor que cero.")
+        require(not db.execute("SELECT 1 FROM pay_rates WHERE employee_id=? AND effective_from=?", (a["employee"], since)).fetchone(),
+                "Ya hay una tarifa con esa fecha de inicio.")
+        db.execute("INSERT INTO pay_rates(employee_id,hourly_cents,effective_from,created_by,created_at) VALUES(?,?,?,?,?)",
+                   (a["employee"], int(hourly * 100), since, actor["label"], now))
+        return {"rate": {"from": since, "hourlyCents": int(hourly * 100)}}
+    if op == "absence":
+        day, reason, paid = staff_date(a.get("day"), False), text(a.get("reason"), 200), a.get("paid")
+        require(isinstance(paid, bool), "Elige si el permiso es con goce o sin goce.")
+        require(len(reason) >= 3, "Escribe el motivo del permiso.")
+        require(not db.execute("SELECT 1 FROM absences WHERE employee_id=? AND day=?", (a["employee"], day)).fetchone(),
+                "Ese empleado ya tiene un permiso ese día.")
+        require(not db.execute("SELECT 1 FROM prepayrolls WHERE employee_id=? AND starts<=? AND ends>=?", (a["employee"], day, day)).fetchone(),
+                "Ese día está en un periodo ya aprobado.")
+        require(not any(r["employee"]["id"] == a["employee"] and r["entry"] for r in attendance_day(db, day)["rows"]),
+                "Ese día ya tiene asistencia registrada.")
+        require(not paid or db.execute("SELECT 1 FROM shifts WHERE employee_id=? AND starts LIKE ?", (a["employee"], day + "%")).fetchone(),
+                "Un permiso con goce necesita un turno programado ese día.")
+        db.execute("INSERT INTO absences(employee_id,day,paid,reason,created_by,created_at) VALUES(?,?,?,?,?,?)",
+                   (a["employee"], day, int(paid), reason, actor["label"], now))
+        return {"absence": {"day": day, "paid": paid, "reason": reason}}
+    require(op == "approve", "Operación de prenómina desconocida.")
+    request_id = text(a.get("requestId"), 80)
+    require(len(request_id) >= 8, "Falta el identificador de la operación.")
+    prior = db.execute("SELECT id,employee_id,starts,ends,detail FROM prepayrolls WHERE request_id=?", (request_id,)).fetchone()
+    if prior:
+        require(prior[1:4] == (a["employee"], a.get("starts"), a.get("ends")), "Ese identificador ya se usó en otra operación.")
+        return json.loads(prior[4]) | {"approved": True, "id": prior[0], "replayed": True}
+    view = prepayroll_view(db, a)
+    require(not view["approved"], "Ese periodo ya está aprobado.")
+    if view["blockers"]:
+        raise Invalid("Resuelve los pendientes antes de aprobar: " + view["blockers"][0])
+    require(view["lines"], "No hay nada que pagar en ese periodo.")
+    detail = json.dumps(view | {"approvedBy": actor["label"], "approvedAt": now}, ensure_ascii=False)
+    pid = db.execute("INSERT INTO prepayrolls(employee_id,starts,ends,total_cents,detail,approved_by,approved_at,request_id) VALUES(?,?,?,?,?,?,?,?)",
+                     (a["employee"], view["starts"], view["ends"], view["totalCents"], detail, actor["label"], now, request_id)).lastrowid
+    db.executemany("INSERT INTO prepayroll_deliveries(order_id,prepayroll_id) VALUES(?,?)",
+                   [(x["order"], pid) for x in view["lines"] if x["kind"] == "delivery"])
+    return json.loads(detail) | {"approved": True, "id": pid, "replayed": False}
+
+
 T = TypeVar("T", bound=dict)
 
 
@@ -1113,6 +1253,12 @@ class Handler(SimpleHTTPRequestHandler):
         query = parse_qs(url.query)
         try:
             with LOCK, connect() as db:  # espera a que termine una escritura en curso
+                if url.path == "/api/prepayroll":
+                    if actor["role"] != "admin":
+                        raise Forbidden("Acceso reservado para Administración.")
+                    asked = {k: v[0] for k, v in query.items()}
+                    asked["employee"] = int(asked["employee"]) if asked.get("employee", "").isdigit() else None
+                    return self.response(prepayroll_view(db, asked))
                 if url.path == "/api/attendance/day":
                     if actor["role"] != "admin":
                         raise Forbidden("Acceso reservado para Administración.")
@@ -1143,7 +1289,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.response({"error": "Acceso reservado para Administración."}, 403)
             with connect() as db:
                 return self.response(staff_records(db))
-        if url.path in ("/api/attendance", "/api/attendance/day"):
+        if url.path in ("/api/attendance", "/api/attendance/day", "/api/prepayroll"):
             return self.attendance_get(url)
         if url.path == "/api/public-contact":
             if self.role() != "admin":
@@ -1248,13 +1394,14 @@ class Handler(SimpleHTTPRequestHandler):
                 staff_action(db, a)
                 records = staff_records(db)
             return self.response(records)
-        if path == "/api/attendance":
+        if path in ("/api/attendance", "/api/prepayroll"):
             actor = session_actor(self.token())
             if not actor:
                 return self.response({"error": "Tu sesión venció. Inicia sesión de nuevo."}, 401)
             with LOCK, connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                operation = {"punch": record_punch, "correct": correct_attendance}.get(a.get("action"))
+                operation = (prepayroll_action if path == "/api/prepayroll" else
+                             {"punch": record_punch, "correct": correct_attendance}.get(a.get("action")))
                 require(operation, "Operación de asistencia desconocida.")
                 result = operation(db, a, actor)
             return self.response(result)
