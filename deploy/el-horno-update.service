@@ -3,7 +3,6 @@ Description=Actualizar El Horno desde GitHub
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/El-Horno
-ExecStart=/usr/bin/bash scripts/update_server.sh
+ExecStart=/usr/bin/bash -ec 'dir=$$(systemctl --user show el-horno.service --property=WorkingDirectory --value); test -n "$$dir"; cd -- "$$dir"; exec /usr/bin/bash scripts/update_server.sh'
 TimeoutStartSec=4min
 NoNewPrivileges=true

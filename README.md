@@ -70,24 +70,21 @@ python server.py --port 8000
 
 ## Actualizaciones automáticas
 
-En el equipo Linux que ejecuta El Horno, actualiza el checkout una vez y
-habilita el temporizador con la misma cuenta que ejecuta el servicio:
+Desde cualquier carpeta del equipo Linux, usa la cuenta que ejecuta El Horno:
 
 ```sh
-cd ~/El-Horno
-python3 backup.py
-git pull --ff-only origin main
-install -Dm644 deploy/el-horno-update.service ~/.config/systemd/user/el-horno-update.service
-install -Dm644 deploy/el-horno-update.timer ~/.config/systemd/user/el-horno-update.timer
-systemctl --user daemon-reload
-systemctl --user restart el-horno.service
-systemctl --user enable --now el-horno-update.timer
+actualizador=$(mktemp -d) &&
+git clone --depth 1 https://github.com/MNooker/El-Horno.git "$actualizador" &&
+bash "$actualizador/scripts/enable_updates.sh"
 ```
 
-Si la base usa una ubicación distinta de `~/El-Horno/data`, usa el mismo
-`HORNO_DATA_DIR` para el respaldo inicial y configúralo en la unidad
-actualizadora antes de habilitarla.
-Usa la misma ruta del checkout en ambas unidades.
+El instalador consulta la carpeta de trabajo de `el-horno.service`, verifica el
+repositorio activo y ejecuta la primera actualización antes de activar el temporizador.
+La copia temporal sirve solo para arrancar el instalador. Si la instalación fue
+copiada por un `instalar.sh` y tiene una portada o rutas propias, revisa ese
+instalador antes de sustituir archivos. Si la base activa está fuera de
+`data/`, configura su `HORNO_DATA_DIR` tanto en la primera ejecución como en la
+unidad actualizadora.
 
 Cada cinco minutos el temporizador comprueba `main`. Si encuentra una versión
 nueva, valida el código en un directorio temporal, respalda SQLite y actualiza

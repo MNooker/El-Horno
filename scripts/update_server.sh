@@ -2,8 +2,13 @@
 set -euo pipefail
 
 service=el-horno.service
-cd -- "$(git rev-parse --show-toplevel)"
-if [[ "$(systemctl --user show "$service" --property=WorkingDirectory --value)" != "$PWD" ]]; then
+service_dir=$(systemctl --user show "$service" --property=WorkingDirectory --value)
+if [[ -z "$service_dir" || ! -d "$service_dir" ]]; then
+    echo "No se encontró la carpeta de el-horno.service." >&2
+    exit 1
+fi
+cd -P -- "$service_dir"
+if [[ "$(git rev-parse --show-toplevel 2>/dev/null || true)" != "$PWD" ]]; then
     echo "El servicio no usa este checkout. Se omitió la actualización." >&2
     exit 1
 fi
