@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix='horno-check-') as isolated:
         env = {**os.environ, 'HORNO_DATA_DIR': isolated}
-        subprocess.run(['python', '-m', 'unittest', 'test_server', 'test_attendance', 'test_prepayroll', '-v'],
+        subprocess.run(['python', '-m', 'unittest', 'test_server', 'test_attendance', 'test_prepayroll', 'test_cash', '-v'],
                        cwd=ROOT, env=env, check=True)
         subprocess.run(['node', '--test', 'test_store.cjs'], cwd=ROOT, check=True)
         preview = Path(isolated) / 'public'

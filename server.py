@@ -311,8 +311,20 @@ CREATE TABLE IF NOT EXISTS prepayrolls (
 CREATE TABLE IF NOT EXISTS prepayroll_deliveries (
     order_id TEXT PRIMARY KEY, prepayroll_id INTEGER NOT NULL REFERENCES prepayrolls(id)
 );
+-- Corte de caja (solo tablas nuevas). Un corte cerrado no se modifica ni se borra; su fin (ms, exclusivo) es el inicio del siguiente.
+CREATE TABLE IF NOT EXISTS cash_closings (
+    id INTEGER PRIMARY KEY, window_start INTEGER NOT NULL UNIQUE, window_end INTEGER NOT NULL,
+    float_cents INTEGER NOT NULL CHECK(float_cents >= 0), counted_cents INTEGER NOT NULL CHECK(counted_cents >= 0),
+    expected_cents INTEGER NOT NULL, difference_cents INTEGER NOT NULL, note TEXT NOT NULL, detail TEXT NOT NULL,
+    closed_by TEXT NOT NULL, closed_at TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE, CHECK(window_end > window_start)
+);
+-- Conciliación: una fila por venta de tarjeta o transferencia que Administración verificó; la primera verificación se conserva.
+CREATE TABLE IF NOT EXISTS cash_verifications (
+    order_id TEXT PRIMARY KEY, closing_id INTEGER NOT NULL REFERENCES cash_closings(id),
+    verified_by TEXT NOT NULL, verified_at TEXT NOT NULL
+);
 """
-LOCKED = ("pay_rates", "absences", "prepayrolls", "prepayroll_deliveries")
+LOCKED = ("pay_rates", "absences", "prepayrolls", "prepayroll_deliveries", "cash_closings", "cash_verifications")
 
 
 def initialize() -> None:
@@ -848,6 +860,83 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
     return json.loads(detail) | {"approved": True, "id": pid, "replayed": False}
 
 
+def cents(amount: object) -> int:
+    """Importe heredado (número JSON en pesos) a centavos enteros, sin float."""
+    return int(Decimal(str(amount)) * 100)
+
+
+def cash_reconciliation(db: sqlite3.Connection, closing: int) -> dict[str, Any]:
+    row = db.execute("SELECT detail FROM cash_closings WHERE id=?", (closing,)).fetchone()
+    require(row, "Corte no encontrado.")
+    verified = {r[0] for r in db.execute("SELECT order_id FROM cash_verifications WHERE closing_id=?", (closing,))}
+    owed = [x for x in json.loads(row[0])["sales"] if x["pay"] in ("card", "transfer")]
+    by_method = {}
+    for m in ("card", "transfer"):
+        sold = sum(x["totalCents"] for x in owed if x["pay"] == m)
+        done = sum(x["totalCents"] for x in owed if x["pay"] == m and x["id"] in verified)
+        by_method[m] = {"soldCents": sold, "verifiedCents": done, "pendingCents": sold - done}
+    pending = [x for x in owed if x["id"] not in verified]
+    return {"closing": closing, "byMethod": by_method, "pending": pending, "verified": sorted(verified), "complete": not pending}
+
+
+def cash_view(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    if "closing" in a:
+        if actor["role"] != "admin":
+            raise Forbidden("Acceso reservado para Administración.")
+        return cash_reconciliation(db, integer(a["closing"], 1, 2**53 - 1))
+    if actor["role"] not in ("admin", "caja"):
+        raise Forbidden("Acceso de caja requerido.")
+    start, end = db.execute("SELECT COALESCE(MAX(window_end),0) FROM cash_closings").fetchone()[0], now_ms()
+    require(end > start, "El reloj del servidor quedó atrás del último corte.")
+    sales = [{"id": o["id"], "type": o["type"], "pay": o["pay"], "totalCents": cents(o["total"])}
+             for o in read(db)["orders"]
+             if start <= o.get("completedAt", -1) < end and o["status"] == "done" and not o.get("demo")]
+    by_method = {m: {"count": sum(1 for x in sales if x["pay"] == m),
+                     "cents": sum(x["totalCents"] for x in sales if x["pay"] == m)} for m in ("cash", "card", "transfer")}
+    drawer = sum(x["totalCents"] for x in sales if x["pay"] == "cash" and x["type"] != "delivery")
+    float_cents = cents(money(a.get("float", 0)))
+    return {"windowStart": start, "windowEnd": end, "floatCents": float_cents, "cashSalesCents": drawer,
+            "expectedCents": float_cents + drawer, "courierCashCents": by_method["cash"]["cents"] - drawer,
+            "byMethod": by_method, "sales": sales}
+
+
+def cash_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    if a.get("action") == "verify":
+        if actor["role"] != "admin":
+            raise Forbidden("Acceso reservado para Administración.")
+        closing, wanted = integer(a.get("closing"), 1, 2**53 - 1), a.get("orders")
+        require(isinstance(wanted, list) and 0 < len(wanted) <= 500, "Elige las ventas que verificaste.")
+        known = cash_reconciliation(db, closing)
+        allowed = {x["id"] for x in known["pending"]} | set(known["verified"])
+        for order_id in wanted:
+            require(isinstance(order_id, str) and order_id in allowed, f"{text(order_id, 40)} no es una venta con tarjeta o transferencia de ese corte.")
+        now = datetime.now().isoformat(timespec="seconds")
+        db.executemany("INSERT OR IGNORE INTO cash_verifications(order_id,closing_id,verified_by,verified_at) VALUES(?,?,?,?)",
+                       [(order_id, closing, actor["label"], now) for order_id in wanted])
+        return cash_reconciliation(db, closing)
+    require(a.get("action") == "close", "Operación de corte desconocida.")
+    if actor["role"] not in ("admin", "caja"):
+        raise Forbidden("Acceso de caja requerido.")
+    request_id = text(a.get("requestId"), 80)
+    require(len(request_id) >= 8, "Falta el identificador de la operación.")
+    counted, float_cents = cents(money(a.get("counted"))), cents(money(a.get("float", 0)))
+    prior = db.execute("SELECT id,float_cents,counted_cents,detail FROM cash_closings WHERE request_id=?", (request_id,)).fetchone()
+    if prior:
+        require(prior[1:3] == (float_cents, counted), "Ese identificador ya se usó en otra operación.")
+        return json.loads(prior[3]) | {"id": prior[0], "replayed": True}
+    view = cash_view(db, a, actor)
+    note = text(a.get("note"), 200)
+    difference = counted - view["expectedCents"]
+    require(difference == 0 or len(note) >= 3, "Escribe el motivo de la diferencia.")
+    now = datetime.now().isoformat(timespec="seconds")
+    detail = view | {"countedCents": counted, "differenceCents": difference, "note": note, "closedBy": actor["label"], "closedAt": now}
+    cid = db.execute("INSERT INTO cash_closings(window_start,window_end,float_cents,counted_cents,expected_cents,difference_cents,"
+                     "note,detail,closed_by,closed_at,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     (view["windowStart"], view["windowEnd"], view["floatCents"], counted, view["expectedCents"], difference,
+                      note, json.dumps(detail, ensure_ascii=False), actor["label"], now, request_id)).lastrowid
+    return detail | {"id": cid, "replayed": False}
+
+
 T = TypeVar("T", bound=dict)
 
 
@@ -1253,6 +1342,16 @@ class Handler(SimpleHTTPRequestHandler):
         query = parse_qs(url.query)
         try:
             with LOCK, connect() as db:  # espera a que termine una escritura en curso
+                if url.path == "/api/cash":
+                    asked: dict[str, Any] = {}
+                    try:
+                        if "closing" in query:
+                            asked["closing"] = int(query["closing"][0])
+                        if "float" in query:
+                            asked["float"] = float(query["float"][0])
+                    except ValueError as error:
+                        raise Invalid("Consulta de caja inválida.") from error
+                    return self.response(cash_view(db, asked, actor))
                 if url.path == "/api/prepayroll":
                     if actor["role"] != "admin":
                         raise Forbidden("Acceso reservado para Administración.")
@@ -1289,7 +1388,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.response({"error": "Acceso reservado para Administración."}, 403)
             with connect() as db:
                 return self.response(staff_records(db))
-        if url.path in ("/api/attendance", "/api/attendance/day", "/api/prepayroll"):
+        if url.path in ("/api/attendance", "/api/attendance/day", "/api/prepayroll", "/api/cash"):
             return self.attendance_get(url)
         if url.path == "/api/public-contact":
             if self.role() != "admin":
@@ -1394,13 +1493,13 @@ class Handler(SimpleHTTPRequestHandler):
                 staff_action(db, a)
                 records = staff_records(db)
             return self.response(records)
-        if path in ("/api/attendance", "/api/prepayroll"):
+        if path in ("/api/attendance", "/api/prepayroll", "/api/cash"):
             actor = session_actor(self.token())
             if not actor:
                 return self.response({"error": "Tu sesión venció. Inicia sesión de nuevo."}, 401)
             with LOCK, connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                operation = (prepayroll_action if path == "/api/prepayroll" else
+                operation = ({"/api/prepayroll": prepayroll_action, "/api/cash": cash_action}.get(path) or
                              {"punch": record_punch, "correct": correct_attendance}.get(a.get("action")))
                 require(operation, "Operación de asistencia desconocida.")
                 result = operation(db, a, actor)
