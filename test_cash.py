@@ -267,6 +267,18 @@ class CashHttpTests(unittest.TestCase):
         self.login('repartidor1')
         self.assertEqual(self.call('/api/cash?float=0')[0], 403)
 
+    def test_every_endpoint_is_in_the_route_tables_and_unknown_ones_are_refused(self):
+        self.assertEqual(set(server.POST_ROUTES), {'/api/login', '/api/logout', '/api/track', '/api/public-contact', '/api/staff',
+                                                   '/api/attendance', '/api/prepayroll', '/api/cash', '/api/action'})
+        self.assertEqual(set(server.GET_ROUTES), {'/api/state', '/api/staff', '/api/public-contact', '/api/attendance',
+                                                  '/api/attendance/day', '/api/prepayroll', '/api/cash'})
+        self.assertEqual(self.call('/api/nada', dict(action='x'))[0], 400)
+        self.assertEqual(self.call('/api/nada')[0], 404)
+        self.assertEqual(self.call('/api/attendance', dict(action='nada'))[0], 401)     # sin sesión, antes de mirar la operación
+        self.login('admin')
+        self.assertEqual(self.call('/api/attendance', dict(action='nada')),
+                         (400, {'error': 'Operación de asistencia desconocida.'}))
+
 
 if __name__ == '__main__':
     unittest.main()

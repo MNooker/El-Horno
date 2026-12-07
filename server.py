@@ -8,13 +8,15 @@ import core
 import hmac
 import json
 import os
+import sqlite3
 import traceback
+from collections.abc import Callable
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from attendance import attendance_day, attendance_status, attendance_target, correct_attendance, record_punch
+from attendance import attendance_action, attendance_day, attendance_status, attendance_target
 from cash import cash_action, cash_view
 from core import CREDENTIALS, Forbidden, Invalid, KEYS, LOCK, PROFILES, ROLES, ROOT, TooMany, connect, digits, require, text
 from database import initialize, read, write
@@ -85,6 +87,41 @@ def cache_policy(path: str) -> str:
     return "no-cache"  # revalida con Last-Modified: cambios de código visibles al instante
 
 
+def read_cash(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    asked: dict[str, Any] = {}
+    try:
+        if "closing" in query:
+            asked["closing"] = int(query["closing"][0])
+        if "float" in query:
+            asked["float"] = float(query["float"][0])
+    except ValueError as error:
+        raise Invalid("Consulta de caja inválida.") from error
+    return cash_view(db, asked, actor)
+
+
+def read_prepayroll(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    if actor["role"] != "admin":
+        raise Forbidden("Acceso reservado para Administración.")
+    asked: dict[str, Any] = {k: v[0] for k, v in query.items()}
+    asked["employee"] = int(asked["employee"]) if asked.get("employee", "").isdigit() else None
+    return prepayroll_view(db, asked)
+
+
+def read_attendance_day(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    if actor["role"] != "admin":
+        raise Forbidden("Acceso reservado para Administración.")
+    return attendance_day(db, query.get("date", [None])[0])
+
+
+def read_attendance(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    wanted = query.get("employee", [None])[0]
+    try:
+        wanted = int(wanted) if wanted is not None else None
+    except ValueError as error:
+        raise Invalid("Empleado inválido.") from error
+    return attendance_status(db, attendance_target(db, {"employee": wanted}, actor))
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -152,68 +189,59 @@ class Handler(SimpleHTTPRequestHandler):
         return body
 
     # -- GET / HEAD ---------------------------------------------------------- #
-    def attendance_get(self, url: Any) -> None:
+    def read_as_actor(self, url: Any, reader: Callable[[sqlite3.Connection, dict[str, list[str]], dict[str, Any]], dict[str, Any]]) -> None:
+        """Lectura con sesión: 401 sin sesión, 403 sin permiso, 400 si la consulta es inválida."""
         actor = session_actor(self.token())
         if not actor:
             return self.response({"error": "Tu sesión venció. Inicia sesión de nuevo."}, 401)
-        query = parse_qs(url.query)
         try:
             with LOCK, connect() as db:  # espera a que termine una escritura en curso
-                if url.path == "/api/cash":
-                    asked: dict[str, Any] = {}
-                    try:
-                        if "closing" in query:
-                            asked["closing"] = int(query["closing"][0])
-                        if "float" in query:
-                            asked["float"] = float(query["float"][0])
-                    except ValueError as error:
-                        raise Invalid("Consulta de caja inválida.") from error
-                    return self.response(cash_view(db, asked, actor))
-                if url.path == "/api/prepayroll":
-                    if actor["role"] != "admin":
-                        raise Forbidden("Acceso reservado para Administración.")
-                    asked = {k: v[0] for k, v in query.items()}
-                    asked["employee"] = int(asked["employee"]) if asked.get("employee", "").isdigit() else None
-                    return self.response(prepayroll_view(db, asked))
-                if url.path == "/api/attendance/day":
-                    if actor["role"] != "admin":
-                        raise Forbidden("Acceso reservado para Administración.")
-                    return self.response(attendance_day(db, query.get("date", [None])[0]))
-                wanted = query.get("employee", [None])[0]
-                try:
-                    wanted = int(wanted) if wanted is not None else None
-                except ValueError as error:
-                    raise Invalid("Empleado inválido.") from error
-                return self.response(attendance_status(db, attendance_target(db, {"employee": wanted}, actor)))
+                return self.response(reader(db, parse_qs(url.query), actor))
         except Forbidden as error:
             return self.response({"error": str(error)}, 403)
         except Invalid as error:
             return self.response({"error": str(error)}, 400)
 
+    def get_state(self, url: Any) -> None:
+        with LOCK, connect() as db:
+            s = read(db)
+        role = self.role()
+        since = parse_qs(url.query).get("since", [None])[0]
+        if since == str(s["rev"]):  # nada cambió: respuesta mínima
+            return self.response({"rev": s["rev"], "role": role, "unchanged": True})
+        return self.response(view_for(s, role, self.who()[1]))
+
+    def get_staff(self, url: Any) -> None:
+        if self.role() != "admin":
+            return self.response({"error": "Acceso reservado para Administración."}, 403)
+        with connect() as db:
+            return self.response(staff_records(db))
+
+    def get_public_contact(self, url: Any) -> None:
+        if self.role() != "admin":
+            return self.response({"error": "Acceso reservado para Administración."}, 403)
+        try:
+            return self.response(read_contact())
+        except ContactError as error:
+            return self.response({"error": str(error)}, 400)
+
+    def get_attendance(self, url: Any) -> None:
+        return self.read_as_actor(url, read_attendance)
+
+    def get_attendance_day(self, url: Any) -> None:
+        return self.read_as_actor(url, read_attendance_day)
+
+    def get_prepayroll(self, url: Any) -> None:
+        return self.read_as_actor(url, read_prepayroll)
+
+    def get_cash(self, url: Any) -> None:
+        return self.read_as_actor(url, read_cash)
+
     def serve(self, head: bool) -> None:
         url = urlparse(self.path)
-        if url.path == "/api/state":
-            with LOCK, connect() as db:
-                s = read(db)
-            role = self.role()
-            since = parse_qs(url.query).get("since", [None])[0]
-            if since == str(s["rev"]):  # nada cambió: respuesta mínima
-                return self.response({"rev": s["rev"], "role": role, "unchanged": True})
-            return self.response(view_for(s, role, self.who()[1]))
-        if url.path == "/api/staff":
-            if self.role() != "admin":
-                return self.response({"error": "Acceso reservado para Administración."}, 403)
-            with connect() as db:
-                return self.response(staff_records(db))
-        if url.path in ("/api/attendance", "/api/attendance/day", "/api/prepayroll", "/api/cash"):
-            return self.attendance_get(url)
-        if url.path == "/api/public-contact":
-            if self.role() != "admin":
-                return self.response({"error": "Acceso reservado para Administración."}, 403)
-            try:
-                return self.response(read_contact())
-            except ContactError as error:
-                return self.response({"error": str(error)}, 400)
+        handler = GET_ROUTES.get(url.path)
+        if handler:
+            return handler(self, url)
         if url.path.startswith("/api/") or not static_ok(url.path):
             return self.response({"error": "No encontrado."}, 404)
         path = unquote(url.path)
@@ -256,74 +284,93 @@ class Handler(SimpleHTTPRequestHandler):
             return self.response({"error": "No se pudo guardar la operación."}, 500)
 
     def route(self, path: str, a: dict[str, Any]) -> None:
+        handler = POST_ROUTES.get(path)
+        require(handler, "Ruta no encontrada.")
+        return handler(self, a)
+
+    def post_login(self, a: dict[str, Any]) -> None:
         ip = self.client_ip()
-        if path == "/api/login":
-            check_limit(f"login:{ip}", 12, 300)
-            profile = text(a.get("role"), 60).lower()
-            password = a.get("password")
-            require(isinstance(password, str) and len(password) <= 128, "Clave incorrecta.")
-            check_limit(f"login-role:{profile}", 40, 300)
-            employee_role = None
-            if profile in CREDENTIALS:
-                valid = hmac.compare_digest(password.encode(), CREDENTIALS[profile].encode())
-            else:
-                with connect() as db:
-                    employee = db.execute(
-                        "SELECT role,salt,password_hash FROM employees WHERE username=? AND active=1", (profile,)
-                    ).fetchone()
-                salt = employee[1] if employee else bytes(16)
-                expected = employee[2] if employee else bytes(32)
-                valid = hmac.compare_digest(password_digest(password, salt), expected) and employee is not None
-                if valid:
-                    employee_role = employee[0]
-            if not valid:
-                strike(f"login:{ip}", f"login-role:{profile}")
-                raise Invalid("Clave incorrecta.")
-            forgive(f"login:{ip}")
-            cookie = self.session_cookie(open_session(profile, employee_role), SESSION_SECONDS)
-            return self.response({"role": employee_role or PROFILES[profile][0]}, cookie=cookie)
-        if path == "/api/logout":
-            close_session(self.token())
-            return self.response({"ok": True}, cookie=self.session_cookie("", 0))
-        if path == "/api/track":
-            folio = text(a.get("id")).upper()
-            check_limit(f"track:{ip}", 40, 300)
-            check_limit(f"track-folio:{folio}", 20, 300)
-            strike(f"track:{ip}", f"track-folio:{folio}")
-            with LOCK, connect() as db:
-                s = read(db)
-            o = next((o for o in s["orders"] if o["id"] == folio and o["phone"] == digits(a.get("phone"))), None)
-            require(o is not None, "No encontramos un pedido con ese folio y teléfono.")
-            return self.response({k: o.get(k) for k in ("id", "status", "slot", "total", "type", "picked")})
-        if path == "/api/public-contact":
+        check_limit(f"login:{ip}", 12, 300)
+        profile = text(a.get("role"), 60).lower()
+        password = a.get("password")
+        require(isinstance(password, str) and len(password) <= 128, "Clave incorrecta.")
+        check_limit(f"login-role:{profile}", 40, 300)
+        employee_role = None
+        if profile in CREDENTIALS:
+            valid = hmac.compare_digest(password.encode(), CREDENTIALS[profile].encode())
+        else:
+            with connect() as db:
+                employee = db.execute(
+                    "SELECT role,salt,password_hash FROM employees WHERE username=? AND active=1", (profile,)
+                ).fetchone()
+            salt = employee[1] if employee else bytes(16)
+            expected = employee[2] if employee else bytes(32)
+            valid = hmac.compare_digest(password_digest(password, salt), expected) and employee is not None
+            if valid:
+                employee_role = employee[0]
+        if not valid:
+            strike(f"login:{ip}", f"login-role:{profile}")
+            raise Invalid("Clave incorrecta.")
+        forgive(f"login:{ip}")
+        cookie = self.session_cookie(open_session(profile, employee_role), SESSION_SECONDS)
+        return self.response({"role": employee_role or PROFILES[profile][0]}, cookie=cookie)
+
+    def post_logout(self, a: dict[str, Any]) -> None:
+        close_session(self.token())
+        return self.response({"ok": True}, cookie=self.session_cookie("", 0))
+
+    def post_track(self, a: dict[str, Any]) -> None:
+        ip = self.client_ip()
+        folio = text(a.get("id")).upper()
+        check_limit(f"track:{ip}", 40, 300)
+        check_limit(f"track-folio:{folio}", 20, 300)
+        strike(f"track:{ip}", f"track-folio:{folio}")
+        with LOCK, connect() as db:
+            s = read(db)
+        o = next((o for o in s["orders"] if o["id"] == folio and o["phone"] == digits(a.get("phone"))), None)
+        require(o is not None, "No encontramos un pedido con ese folio y teléfono.")
+        return self.response({k: o.get(k) for k in ("id", "status", "slot", "total", "type", "picked")})
+
+    def post_public_contact(self, a: dict[str, Any]) -> None:
+        if self.role() != "admin":
+            return self.response({"error": "Acceso reservado para Administración."}, 403)
+        try:
+            return self.response(publish_contact(a))
+        except ContactError as error:
+            return self.response({"error": str(error)}, 400)
+
+    def post_staff(self, a: dict[str, Any]) -> None:
+        with LOCK, connect() as db:
             if self.role() != "admin":
                 return self.response({"error": "Acceso reservado para Administración."}, 403)
-            try:
-                return self.response(publish_contact(a))
-            except ContactError as error:
-                return self.response({"error": str(error)}, 400)
-        if path == "/api/staff":
-            with LOCK, connect() as db:
-                if self.role() != "admin":
-                    return self.response({"error": "Acceso reservado para Administración."}, 403)
-                db.execute("BEGIN IMMEDIATE")
-                staff_action(db, a)
-                records = staff_records(db)
-            return self.response(records)
-        if path in ("/api/attendance", "/api/prepayroll", "/api/cash"):
-            actor = session_actor(self.token())
-            if not actor:
-                return self.response({"error": "Tu sesión venció. Inicia sesión de nuevo."}, 401)
-            with LOCK, connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                operation = ({"/api/prepayroll": prepayroll_action, "/api/cash": cash_action}.get(path) or
-                             {"punch": record_punch, "correct": correct_attendance}.get(a.get("action")))
-                require(operation, "Operación de asistencia desconocida.")
-                result = operation(db, a, actor)
-            return self.response(result)
-        require(path == "/api/action", "Ruta no encontrada.")
+            db.execute("BEGIN IMMEDIATE")
+            staff_action(db, a)
+            records = staff_records(db)
+        return self.response(records)
+
+    def write_as_actor(self, a: dict[str, Any], operation: Callable[[sqlite3.Connection, dict[str, Any], dict[str, Any]], dict[str, Any]]) -> None:
+        """Escritura atómica con sesión: 401 sin sesión; la operación recibe (db, datos, quién actúa)."""
+        actor = session_actor(self.token())
+        if not actor:
+            return self.response({"error": "Tu sesión venció. Inicia sesión de nuevo."}, 401)
+        with LOCK, connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            result = operation(db, a, actor)
+        return self.response(result)
+
+    def post_attendance(self, a: dict[str, Any]) -> None:
+        return self.write_as_actor(a, attendance_action)
+
+    def post_prepayroll(self, a: dict[str, Any]) -> None:
+        return self.write_as_actor(a, prepayroll_action)
+
+    def post_cash(self, a: dict[str, Any]) -> None:
+        return self.write_as_actor(a, cash_action)
+
+    def post_action(self, a: dict[str, Any]) -> None:
         order = a.get("order")
         if a.get("action") == "place" and isinstance(order, dict) and order.get("type") != "pos":
+            ip = self.client_ip()
             check_limit(f"place:{ip}", 12, 600)
             strike(f"place:{ip}")
         with LOCK, connect() as db:
@@ -332,6 +379,29 @@ class Handler(SimpleHTTPRequestHandler):
             result = action(s, a, *self.who())
             write(db, s)
         return self.response(result)
+
+
+# Tabla de rutas: cada endpoint de la API y la función que lo atiende. Toda ruta nueva se agrega aquí.
+GET_ROUTES = {
+    "/api/state": Handler.get_state,
+    "/api/staff": Handler.get_staff,
+    "/api/public-contact": Handler.get_public_contact,
+    "/api/attendance": Handler.get_attendance,
+    "/api/attendance/day": Handler.get_attendance_day,
+    "/api/prepayroll": Handler.get_prepayroll,
+    "/api/cash": Handler.get_cash,
+}
+POST_ROUTES = {
+    "/api/login": Handler.post_login,
+    "/api/logout": Handler.post_logout,
+    "/api/track": Handler.post_track,
+    "/api/public-contact": Handler.post_public_contact,
+    "/api/staff": Handler.post_staff,
+    "/api/attendance": Handler.post_attendance,
+    "/api/prepayroll": Handler.post_prepayroll,
+    "/api/cash": Handler.post_cash,
+    "/api/action": Handler.post_action,
+}
 
 
 def main() -> None:

@@ -167,6 +167,12 @@ def correct_attendance(db: sqlite3.Connection, a: dict[str, Any], actor: dict[st
     return attendance_status(db, owner[0])
 
 
+def attendance_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
+    operation = {"punch": record_punch, "correct": correct_attendance}.get(a.get("action"))
+    require(operation, "Operación de asistencia desconocida.")
+    return operation(db, a, actor)
+
+
 def load_attendance(db: sqlite3.Connection, employee: int | None = None) -> dict[str, Any]:
     """Datos para armar jornadas: movimientos por persona, correcciones, personas y turnos (de todos o de un empleado)."""
     db.row_factory = sqlite3.Row  # las filas se leen por nombre

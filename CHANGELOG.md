@@ -3,6 +3,7 @@
 ## server.py dividido por dominio
 - `server.py` conserva solo el HTTP (rutas, páginas estáticas, CSP y arranque); la lógica pasó a módulos del mismo directorio: `core` (configuración, errores, conexión, validación), `database` (esquema y estado), `sessions`, `staff`, `attendance`, `prepayroll`, `cash` y `orders`. Sin cambios de comportamiento, rutas ni esquema; se sigue iniciando con `python server.py`.
 - Los módulos no forman ciclos (`core` ← `database` ← dominios ← `server`). El reloj (`core.now_ms`, `attendance.utcnow`) y la ruta de la base (`core.DB`) se leen en cada llamada para que las pruebas los sustituyan.
+- El `Handler` despacha por tablas de rutas (`GET_ROUTES` y `POST_ROUTES`): cada endpoint es un método pequeño y la autenticación y los errores 401/403/400 de las lecturas y escrituras con sesión viven en `read_as_actor` y `write_as_actor`. Las operaciones de asistencia se despachan con `attendance_action`. Mismas rutas, mismos códigos de respuesta.
 - Las pruebas apuntan a los módulos nuevos; `check.py` compila todos los `.py` del directorio.
 
 ## Corte de caja y conciliación
