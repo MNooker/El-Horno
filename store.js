@@ -60,18 +60,34 @@ const DB={
 async function place(order){order.expectedPrices=Object.fromEntries(Object.keys(order.cart).map(id=>[id,state.products.find(p=>p.id===id).p]));return (await DB.action('place',{order})).id}
 const brand=()=>`<a class="brand" href="index.html"><span class="brand-mark"><img src="assets/logo.jpeg" alt=""></span><span>EL HORNO<small>PANADERÍA ARTESANAL</small></span></a>`;
 const photo=p=>{const id=Number(p.id.slice(1)),ix={0:0,1:2,2:4,4:1,5:1,6:3,7:5}[id];return ix!==undefined?`<span class="photo i${ix}" role="img" aria-label="Imagen ilustrativa de ${esc(p.n)}"></span>`:`<span class="product-fallback" data-cat="${esc(p.c)}" data-emoji="${esc(p.e||'🍞')}" aria-hidden="true"></span>`};
-// Cada perfil ve solo los espacios a los que puede entrar; el público no ve la suite.
-const ROLE_OF={pos:'caja',repartidor:'repartidor'};
+// Un encabezado de trabajo compartido. La tienda conserva su propia navegación.
+const STAFF_MODULES={
+ 'admin.html':{role:'admin',profile:'admin',label:'Administración'},
+ 'pos.html':{role:'caja',profile:'caja',label:'Caja'},
+ 'repartidor.html':{role:'repartidor',profile:'repartidor1',label:'Reparto'},
+};
+const staffCanOpen=(role,page)=>Boolean(Object.hasOwn(STAFF_MODULES,page)&&(role==='admin'||STAFF_MODULES[page].role===role));
+const staffHome=role=>Object.keys(STAFF_MODULES).find(page=>STAFF_MODULES[page].role===role);
+async function signOut(){
+ try{await request('logout',{});location.replace('personal.html')}
+ catch(error){toast(error.message)}
+}
 function hub(active){
  document.body.dataset.page=active;
- const role=state?.role,staff=!!role,can=h=>h==='index'||role==='admin'||ROLE_OF[h]===role;
- const nav=[['index','Tienda'],['pos','Caja'],['admin','Administración'],['repartidor','Repartidor']].filter(([h])=>can(h));
- if(staff)document.body.insertAdjacentHTML('afterbegin',`<nav class="hub" aria-label="Interfaces"><span class="suite-title">EL HORNO <span>/</span> SUITE</span><div>${nav.map(([h,t])=>`<a href="${h}.html" ${h===active?'class="on" aria-current="page"':''}>${t}</a>`).join('')}</div><span class="connection" id="connection" role="status"><i></i>Servidor conectado</span></nav>`);
- else document.body.insertAdjacentHTML('beforeend','<p class="sr-only" id="connection" role="status"></p>');
- if(active!=='index'){
-  document.body.insertAdjacentHTML('beforeend',`<aside class="sidebar" aria-label="Espacio de trabajo">${brand()}<p class="side-label">ESPACIO DE TRABAJO</p><nav aria-label="Módulos">${nav.slice(1).map(([h,t])=>`<a href="${h}.html" class="side-link ${active===h?'on':''}" ${active===h?'aria-current="page"':''}><span><img src="assets/icons/${h==='pos'?'cash':h==='admin'?'admin':'route'}.svg" alt=""></span>${t}</a>`).join('')}<button class="side-exit">Salir <span aria-hidden="true">↪</span></button></nav><div class="side-note"><span class="side-label">SUCURSAL</span><b>El Horno · Principal</b><small>Pedidos, caja y entregas<br>en un mismo lugar.</small></div><div class="staff"><span class="account-indicator" aria-hidden="true"></span><div><b>${{admin:'Administración',pos:'Caja',repartidor:state.me||'Repartidor'}[active]}</b><small>Sesión de personal</small></div><button class="logout" title="Cerrar sesión" aria-label="Cerrar sesión">↪</button></div></aside>`);
-  for(const b of $$('.logout,.side-exit'))b.onclick=async()=>{await request('logout',{});location.reload()};
+ if(active==='index'){
+  document.body.insertAdjacentHTML('beforeend','<p class="sr-only" id="connection" role="status"></p>');
+  return;
  }
+ const role=state.role;
+ const links=Object.entries(STAFF_MODULES).filter(([page])=>staffCanOpen(role,page))
+  .map(([page,module])=>`<a href="${page}" ${page===active+'.html'?'aria-current="page"':''}>${module.label}</a>`).join('');
+ document.body.insertAdjacentHTML('afterbegin',`<header class="staff-bar">
+  <a class="staff-home" href="personal.html">El Horno</a>
+  <nav aria-label="Módulos del personal">${links}</nav>
+  <span id="connection" class="staff-connection" role="status">Servidor conectado</span>
+  <button type="button" class="staff-logout">Cerrar sesión</button>
+ </header>`);
+ $('.staff-logout').onclick=signOut;
 }
 // La región viva existe vacía desde el inicio: los lectores de pantalla anuncian el cambio de texto.
 function toastRegion(){let t=$('#toast');if(!t){t=document.createElement('div');t.id='toast';t.setAttribute('role','status');t.setAttribute('aria-live','polite');document.body.append(t)}return t}
@@ -88,12 +104,44 @@ function ask({title,text,confirm='Confirmar',reason=''}){return new Promise(reso
  d.querySelector('form').addEventListener('submit',()=>{motive=d.querySelector('textarea')?.value.trim()??''});
  d.querySelector('[data-no]').onclick=()=>d.close();
  d.addEventListener('close',()=>{const yes=d.returnValue==='yes';d.remove();resolve(yes?motive:null)});d.showModal()})}
-async function login(required){
- const d=document.createElement('dialog');d.className='login';d.innerHTML=`${brand()}<p class="kick">ACCESO DEL PERSONAL</p><h2>Bienvenido de nuevo.</h2><p class="muted">Ingresa la clave de tu perfil para abrir este espacio.</p><form><label>Perfil<select name="role"><option value="admin">Administración</option><option value="caja">Caja</option><option value="repartidor1">Repartidor 1</option><option value="repartidor2">Repartidor 2</option><option value="repartidor3">Repartidor 3</option><option value="repartidor4">Repartidor 4</option><option value="repartidor5">Repartidor 5</option></select></label><label>Clave de acceso<input name="password" type="password" required autocomplete="current-password"></label><p class="login-error" role="alert"></p><button class="btn big">Entrar al sistema →</button></form><a class="back-link" href="index.html">Volver a la tienda</a>`;document.body.append(d);d.querySelector('select').value=required;d.addEventListener('cancel',e=>e.preventDefault());d.showModal();
- return new Promise(resolve=>{d.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;try{const result=await request('login',{role:f.role.value,password:f.password.value});if(result.role!=='admin'&&result.role!==required){await request('logout',{});throw Error('Este perfil no tiene acceso a esta pantalla.')}await DB.refresh();d.close();d.remove();resolve()}catch(x){d.querySelector('.login-error').textContent=x.message}finally{b.disabled=false}}});
+function staffLogin(requested){
+ const dialog=document.createElement('dialog');
+ dialog.className='login';
+ dialog.setAttribute('aria-labelledby','staff-login-title');
+ dialog.innerHTML=`<h2 id="staff-login-title">Acceso del personal</h2>
+ <form><label>Perfil<select name="role" autocomplete="username"><option value="admin">Administración</option><option value="caja">Caja</option><option value="repartidor1">Repartidor 1</option><option value="repartidor2">Repartidor 2</option><option value="repartidor3">Repartidor 3</option><option value="repartidor4">Repartidor 4</option><option value="repartidor5">Repartidor 5</option></select></label>
+ <label>Clave de acceso<input name="password" type="password" required autocomplete="current-password"></label>
+ <p class="login-error" role="alert"></p><button class="btn big">Iniciar sesión</button></form>
+ <a class="back-link" href="index.html">Volver a la tienda</a>`;
+ document.body.append(dialog);
+ dialog.querySelector('select').value=STAFF_MODULES[requested]?.profile||'caja';
+ dialog.addEventListener('cancel',event=>event.preventDefault());
+ dialog.showModal();
+ dialog.querySelector('form').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.target,button=form.querySelector('button'),error=dialog.querySelector('.login-error');
+  button.disabled=true;
+  error.textContent='';
+  try{
+   const result=await request('login',{role:form.role.value,password:form.password.value});
+   location.replace(staffCanOpen(result.role,requested)?requested:staffHome(result.role));
+  }catch(err){error.textContent=err.message;button.disabled=false}
+ };
 }
 DB.ready=(async()=>{
- try{await DB.refresh();const page=location.pathname.split('/').pop(),required={ 'admin.html':'admin','pos.html':'caja','repartidor.html':'repartidor'}[page];if(required&&state.role!=='admin'&&state.role!==required)await login(required);
+ try{
+  await DB.refresh();
+  const page=location.pathname.split('/').pop();
+  if(page==='personal.html'){
+   const requested=new URLSearchParams(location.search).get('modulo');
+   if(state.role)location.replace(staffCanOpen(state.role,requested)?requested:staffHome(state.role));
+   else staffLogin(requested);
+   return;
+  }
+  if(STAFF_MODULES[page]&&!staffCanOpen(state.role,page)){
+   location.replace('personal.html?modulo='+encodeURIComponent(page));
+   return;
+  }
  // Personal: cada 2 s. Público: cada 15 s. Con la pestaña oculta no se consulta.
  const poll=async()=>{try{if(!document.hidden)await DB.refresh(true)}catch{}finally{setTimeout(poll,state?.role?2000:15000)}};setTimeout(poll,2000);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)DB.refresh(true).catch(()=>{})});

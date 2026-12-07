@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from scripts.build_pages import STAFF_PREVIEW_FILES, build
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -16,6 +18,19 @@ def main() -> None:
         subprocess.run(['python', '-m', 'unittest', 'test_server', '-v'],
                        cwd=ROOT, env=env, check=True)
         subprocess.run(['node', '--test', 'test_store.cjs'], cwd=ROOT, check=True)
+        preview = Path(isolated) / 'public'
+        for name in STAFF_PREVIEW_FILES:
+            old_file = preview / name
+            old_file.parent.mkdir(parents=True, exist_ok=True)
+            old_file.touch()
+        build(preview)
+        for name in STAFF_PREVIEW_FILES:
+            if (preview / name).exists():
+                raise RuntimeError(f'Archivo del personal publicado: {name}')
+        catalog = (preview / 'index.html').read_text()
+        if 'data-catalog-only' not in catalog or '<form' in catalog:
+            raise RuntimeError('GitHub Pages debe incluir solo el catálogo público.')
+        subprocess.run(['node', '--check', str(preview / 'store.js')], check=True)
         scripts = ['store.js', 'motion.js', 'assets/admin/inventario.js',
                    *sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'assets/pages').glob('*.js'))]
         for script in scripts:

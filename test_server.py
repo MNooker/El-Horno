@@ -174,6 +174,17 @@ class HornoTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as ctx:client.open(Request(base+path,method='HEAD'))
                 self.assertEqual(ctx.exception.code,404);ctx.exception.close()
             with client.open(Request(base+'/index.html',method='HEAD')) as r:self.assertIn("script-src 'self'",r.headers['Content-Security-Policy'])
+            for path in ('/admin.html', '/pos.html', '/repartidor.html'):
+                with client.open(base + path) as r:
+                    self.assertEqual(r.url, base + '/personal.html?modulo=' + path[1:])
+                    self.assertEqual(r.headers['Cache-Control'], 'no-store')
+                    self.assertIn('noindex', r.headers['X-Robots-Tag'])
+            post('/api/login', dict(role='caja', password=server.CREDENTIALS['caja']))
+            with client.open(base + '/pos.html') as r:
+                self.assertEqual(r.url, base + '/pos.html')
+            with client.open(base + '/%61dmin.html') as r:
+                self.assertEqual(r.url, base + '/personal.html?modulo=admin.html')
+            post('/api/logout', {})
             for path in ['/data/accesos.json','/data/elhorno.sqlite3','/server.py','/seed.json','/../server.py']:
                 with self.assertRaises(HTTPError) as ctx:get(path)
                 self.assertEqual(ctx.exception.code,404)

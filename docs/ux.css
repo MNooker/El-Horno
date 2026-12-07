@@ -72,3 +72,87 @@ dialog[open]{animation:dialog-in .22s var(--ease-out)}
 @media (prefers-reduced-motion:reduce){
  *,::before,::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+
+/* Shared navigation for the staff modules. */
+body:is([data-page="admin"], [data-page="pos"], [data-page="personal"]):not(.courier-body) > main {
+  margin-inline: auto;
+  width: 100%;
+}
+.staff-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem 1rem;
+  padding: .5rem clamp(.75rem, 3vw, 2.25rem);
+  background: var(--s);
+  border-bottom: 1px solid var(--ln);
+}
+.staff-home {
+  margin-inline-end: .75rem;
+  color: var(--ink);
+  font: 600 1.5rem/1 var(--fs);
+  white-space: nowrap;
+}
+.staff-bar nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .125rem;
+}
+.staff-bar a,
+.staff-bar button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 .625rem;
+  text-decoration: none;
+}
+.staff-bar nav a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: inset 0 -2px var(--ink);
+}
+.staff-connection {
+  margin-inline-start: auto;
+  color: var(--mut);
+  font-size: .8125rem;
+}
+.offline .staff-connection { color: var(--bad); }
+.staff-logout {
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  font-size: .875rem;
+}
+.staff-entry {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  text-align: center;
+}
+body[data-catalog-only] .top #shop-brand {
+  width: auto;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+body[data-catalog-only] .top .links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+body[data-catalog-only] .top .links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  white-space: nowrap;
+}
+@media (max-width: 650px) {
+  .staff-bar nav { order: 1; width: 100%; }
+  .staff-connection { order: 2; margin-inline-start: 0; }
+  .staff-logout { margin-inline-start: auto; }
+}

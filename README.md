@@ -2,10 +2,10 @@
 
 [Ver demo pública](https://mnooker.github.io/El-Horno/) · [Repositorio](https://github.com/MNooker/El-Horno)
 
-La demo de Pages permite explorar los cuatro módulos con datos de ejemplo. No guarda
-pedidos ni cobros. Para actualizarla: `python scripts/build_pages.py`, revisar `docs/`
-y subir los cambios a `main`. Pages publica `main /docs`. El servidor Python se ejecuta
-por separado para operaciones reales.
+GitHub Pages muestra el catálogo de ejemplo, con búsqueda y fichas de producto.
+Para actualizarlo: `python scripts/build_pages.py`, revisar `docs/` y subir los cambios
+a `main`. Pages publica `main /docs`. Los pedidos y el área del personal se usan
+desde el servidor Python.
 
 Web de pedidos, punto de venta, administración y reparto con servidor Python y base SQLite en esta PC. No necesita instalar paquetes de Python ni servicios de base de datos adicionales.
 
@@ -18,9 +18,10 @@ FastAPI y Expo están documentados como destino de migración, todavía no imple
 
 - En esta PC: http://localhost:8000/
 - Desde otro dispositivo en la misma red Wi-Fi: `http://<IP-de-tu-equipo>:8000/` (arranca con `HORNO_HOST=0.0.0.0` si hace falta).
-- Caja: `/pos.html`
-- Administración: `/admin.html`
-- Repartidor: `/repartidor.html`
+- Personal: agrega `/personal.html` a la dirección del servidor. Elige el perfil y
+  el sistema abre su módulo. Administración puede navegar entre los tres.
+- Los accesos directos a `/pos.html`, `/admin.html` y `/repartidor.html` siguen
+  funcionando y piden sesión si es necesario.
 
 La IP de la PC puede cambiar al reconectarse al router. La PC debe estar encendida y conectada a la misma red. Si un dispositivo no conecta, revisar primero aislamiento Wi-Fi y firewall; no se configuró acceso por Internet ni se abrieron puertos en el router.
 

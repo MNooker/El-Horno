@@ -579,6 +579,7 @@ PAGES = frozenset(
     {
         "/",
         "/index.html",
+        "/personal.html",
         "/pos.html",
         "/admin.html",
         "/repartidor.html",
@@ -590,7 +591,12 @@ PAGES = frozenset(
     }
 )
 ASSETS = (ROOT / "assets").resolve()
-STAFF_PAGES = frozenset({"/pos.html", "/admin.html", "/repartidor.html"})
+STAFF_MODULES = {
+    "/admin.html": "admin",
+    "/pos.html": "caja",
+    "/repartidor.html": "repartidor",
+}
+STAFF_PAGES = {*STAFF_MODULES, "/personal.html"}
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
     "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "
@@ -612,7 +618,7 @@ def static_ok(raw_path: str) -> bool:
 
 
 def cache_policy(path: str) -> str:
-    if path.startswith("/api/"):
+    if path in STAFF_PAGES or path.startswith("/api/"):
         return "no-store"
     if path.startswith(("/assets/fonts/", "/assets/icons/", "/assets/vendor/")) or path.endswith(
         (".jpeg", ".jpg", ".png", ".webp", ".avif")
@@ -634,7 +640,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", CSP)
-        path = urlparse(self.path).path
+        path = unquote(urlparse(self.path).path)
         self.send_header("Cache-Control", cache_policy(path))
         if path in STAFF_PAGES:  # pantallas de personal fuera de buscadores
             self.send_header("X-Robots-Tag", "noindex, nofollow")
@@ -700,6 +706,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self.response(view_for(s, role, self.who()[1]))
         if url.path.startswith("/api/") or not static_ok(url.path):
             return self.response({"error": "No encontrado."}, 404)
+        path = unquote(url.path)
+        if path in STAFF_MODULES and self.role() not in ("admin", STAFF_MODULES[path]):
+            self.send_response(303)
+            self.send_header("Location", f"/personal.html?modulo={path.removeprefix('/')}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         return super().do_HEAD() if head else super().do_GET()
 
     def do_GET(self) -> None:
