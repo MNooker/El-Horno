@@ -13,7 +13,7 @@ html{scroll-padding-top:5rem}
 }
 
 /* Productos sin foto: mosaico con color por categoría y el emoji del producto */
-.product-fallback{--a:#f3e7d3;--b:#e6d2b4;background:radial-gradient(120% 100% at 25% 15%,var(--a),var(--b));color:#5a4632;gap:.5rem}
+.product-fallback{--a:#f3e7d3;--b:#e6d2b4;background:var(--a);color:#5a4632;gap:.5rem}
 .product-fallback[data-cat="Bollería"]{--a:#fbe9c9;--b:#efc88f}
 .product-fallback[data-cat="Pan dulce"]{--a:#f9e0d2;--b:#eab69a}
 .product-fallback[data-cat="Pan de mesa"]{--a:#f1e6cf;--b:#dcc291}
@@ -24,7 +24,7 @@ html{scroll-padding-top:5rem}
 .product-fallback::before{content:attr(data-emoji);font:400 clamp(2.8rem,11vw,4.5rem)/1 var(--ff);filter:drop-shadow(0 10px 12px #5a3a1f33)}
 
 /* Tarjetas con respuesta suave al puntero */
-.card{transition:transform .25s var(--ease-out),box-shadow .25s var(--ease-out)}
+.card{transition:transform .2s var(--ease-out),box-shadow .2s var(--ease-out)}
 @media (hover:hover){.card:hover{transform:translateY(-4px);box-shadow:0 18px 50px #57381d14}}
 
 /* Datos de contacto con iconos propios y enlaces reales */
@@ -39,7 +39,7 @@ html{scroll-padding-top:5rem}
 .choice{display:flex;align-items:center;gap:.5rem;padding:.7rem .9rem;border:1px solid var(--ln);border-radius:12px;background:#fffcf7;cursor:pointer;font-size:.875rem}
 .choice:has(input:checked){border-color:var(--ac);background:var(--acs)}
 .choice input,.consent input{width:1.1rem;height:1.1rem;min-height:0;padding:0;border:0;accent-color:var(--ac);flex:none}
-.consent{display:flex;gap:.6rem;align-items:flex-start;font-size:.8125rem}
+.consent{display:flex;gap:.6rem;align-items:flex-start;font-size:0.875rem}
 
 /* Seguimiento del pedido */
 .timeline{list-style:none;margin:1.2rem 0 .4rem;padding:0;display:grid;grid-auto-flow:column;gap:.25rem;isolation:isolate}
@@ -48,7 +48,7 @@ html{scroll-padding-top:5rem}
 .timeline li::after{content:"";position:absolute;top:.67rem;right:50%;width:100%;height:2px;background:var(--ln);z-index:-1}
 .timeline li:first-child::after{display:none}
 .timeline li.done::before,.timeline li.current::before,.timeline li.done::after,.timeline li.current::after{background:var(--ac)}
-.timeline li.current{color:var(--ink);font-weight:700}
+.timeline li.current{color:var(--ink);font-weight:600}
 .timeline li.current::before{box-shadow:0 0 0 3px var(--s),0 0 0 6px #9d422c33}
 
 /* Confirmaciones propias, efectivo rápido y avisos de administración */
@@ -63,10 +63,10 @@ html{scroll-padding-top:5rem}
 .sidebar .side-label{letter-spacing:.12em}
 .heading-actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}
 .more{text-align:center;margin-top:1rem}
-.card.is-new{box-shadow:0 0 0 2px var(--ac),var(--soft-shadow);animation:arrive .6s var(--ease-out)}
+.card.is-new{box-shadow:0 0 0 2px var(--ac),var(--soft-shadow);animation:arrive .3s var(--ease-out)}
 @keyframes arrive{from{transform:scale(.97);opacity:.6}}
 .approx{display:block;margin-top:.25rem;color:var(--mut);font-style:italic}
-dialog[open]{animation:dialog-in .22s var(--ease-out)}
+dialog[open]{animation:dialog-in .2s var(--ease-out)}
 @keyframes dialog-in{from{opacity:0;transform:translateY(8px) scale(.985)}}
 
 @media (prefers-reduced-motion:reduce){
@@ -112,7 +112,7 @@ body:is([data-page="admin"], [data-page="pos"], [data-page="personal"]):not(.cou
 }
 .staff-bar nav a[aria-current="page"] {
   color: var(--ink);
-  font-weight: 700;
+  font-weight:600;
   box-shadow: inset 0 -2px var(--ink);
 }
 .staff-connection {
@@ -158,3 +158,22 @@ body[data-catalog-only] .top .links a {
 }
 
 .photo.photo-product { background-image: none; object-fit: cover; }
+
+/* Validación en línea (store.js): el mensaje queda bajo el campo y el borde lo marca. */
+.field-error{display:block;margin:.25rem 0 0;color:var(--bad);font-size:.75rem}
+.field-error:empty{display:none}
+[aria-invalid="true"]{border-color:var(--bad)}
+
+/* Buscador con etiqueta visible (en 375 px la etiqueta también se ve, ocupa una línea). */
+.search-label{display:block;margin:0 0 .375rem;font-size:.875rem;font-weight:600}
+.sec>.search-label{float:right;clear:right;width:285px;max-width:100%}
+@media (max-width:1190px){.sec>.search-label{float:none;width:auto}}
+
+/* Marca del encabezado: recorte proporcional al croissant (el JPEG trae el texto debajo). */
+.brand-mark{height:auto;aspect-ratio:1.77}
+.brand-mark img,.top .brand-mark img,.sidebar .brand-mark img{width:267%;height:auto;left:-80%;top:-160%}
+
+/* Objetivos de 44 px también con puntero fino (el perfil por defecto exige 44). */
+.btn,.btn.sm,.chip,.courier-avatar,.links a{min-height:var(--tap)}
+.links a{display:inline-flex;align-items:center}
+#tel,#ig{display:inline-flex;align-items:center;min-height:var(--tap)}

@@ -95,6 +95,15 @@ function hub(active){
 function toastRegion(){let t=$('#toast');if(!t){t=document.createElement('div');t.id='toast';t.setAttribute('role','status');t.setAttribute('aria-live','polite');document.body.append(t)}return t}
 function toast(m){const t=toastRegion();t.textContent=m;t.className='show';clearTimeout(t._t);t._t=setTimeout(()=>{t.className=''},4200)}
 toastRegion();
+// Validación en línea: al salir del campo (nunca mientras se escribe); se borra al enfocar o escribir.
+// Los envíos siguen disponibles: si falta algo, se marcan los campos y el foco va al primero.
+const fieldMsg=f=>{const v=f.validity;return v.valueMissing?'Completa este campo.':f.dataset.digits&&f.value&&f.value.replace(/\D/g,'').length!==+f.dataset.digits?`Escribe ${f.dataset.digits} dígitos.`:v.tooShort?`Usa al menos ${f.minLength} caracteres.`:v.valid?'':'Revisa este dato.'};
+function fieldError(f){const box=f.closest('label')||f;let e=box.nextElementSibling;if(!e?.classList.contains('field-error')){e=document.createElement('small');e.className='field-error';e.id=(f.id||f.name||'campo')+'-error';box.after(e)}return e}
+function markField(f,msg){const e=fieldError(f);e.textContent=msg;if(msg){f.setAttribute('aria-invalid','true');f.setAttribute('aria-describedby',e.id)}else{f.removeAttribute('aria-invalid');f.removeAttribute('aria-describedby')}}
+const checkable=f=>f.willValidate&&f.matches('input:not([type=radio]):not([type=checkbox]):not([type=hidden]),select,textarea');
+document.addEventListener('focusout',e=>{if(checkable(e.target)&&e.target.form)markField(e.target,fieldMsg(e.target))});
+for(const type of['focusin','input'])document.addEventListener(type,e=>{if(e.target.getAttribute?.('aria-invalid')==='true')markField(e.target,'')});
+document.addEventListener('invalid',e=>{const f=e.target;if(!checkable(f))return;e.preventDefault();const form=f.form;if(form&&!form._focused){form._focused=true;f.focus();setTimeout(()=>{form._focused=false})}markField(f,fieldMsg(f)||'Revisa este dato.')},true);
 // Repinta conservando el foco: se vuelve a enfocar el mismo control (por id o data-*).
 function focusKey(el){if(el.id)return'#'+CSS.escape(el.id);const e=Object.entries(el.dataset);return e.length?e.map(([k,v])=>`[data-${k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}="${CSS.escape(v)}"]`).join(''):null}
 function rerender(root,paint){const a=document.activeElement,key=a&&root.contains(a)&&a!==root?focusKey(a):null;paint();if(key)root.querySelector(key)?.focus({preventScroll:true})}

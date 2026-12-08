@@ -20,7 +20,7 @@ function lines(){const d=DB.get(),ids=Object.keys(cart),f=$('#f'),la=document.ac
  $('#lines').innerHTML=ids.length?ids.map(i=>{const p=d.products.find(x=>x.id===i);return`<div class="row"><span>${esc(p.n)}<br><small>${$m(p.p)}</small></span><span class="qty"><button type="button" class="btn ghost sm" data-l="${i}" data-d="-1" aria-label="Quitar uno">−</button><b>${cart[i]}</b><button type="button" class="btn ghost sm" data-l="${i}" data-d="1" aria-label="Agregar uno">+</button></span></div>`}).join(''):'<p class="muted">Tu bolsa está vacía.</p>';
  const sub=cartSubtotal(cart,d.products),dl=f.ty.value==='delivery',fee=dl&&sub<d.site.freeFrom?d.site.fee:0;
  $('#tot').innerHTML=`Subtotal ${$m(sub)}<br>Envío ${dl?(fee?$m(fee):'Gratis'):'—'}<br><b>Total ${$m(sub+fee)}</b>`;
- $('#adr').hidden=!dl;f.adr.required=dl;const cur=f.sl.value,opts=slots().map(s=>`<option value="${s.value}">${s.label}</option>`).join('');
+ $('#adr').hidden=!dl;f.adr.required=dl;f.adr.minLength=dl?8:0;const cur=f.sl.value,opts=slots().map(s=>`<option value="${s.value}">${s.label}</option>`).join('');
  // No se reconstruye la lista de horarios mientras el cliente la está usando.
  if(slotSig!==opts&&document.activeElement!==f.sl){slotSig=opts;f.sl.innerHTML=opts;if([...f.sl.options].some(o=>o.value===cur))f.sl.value=cur}
  $('#go').disabled=!ids.length;if(lk)$('#cart').querySelector(lk)?.focus({preventScroll:true})}
