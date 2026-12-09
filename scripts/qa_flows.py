@@ -17,11 +17,14 @@ import sqlite3
 import tempfile
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import BrowserContext, Page, expect, sync_playwright
 from qa_visual import free_port, settle, start_server
 
+ZONE = "America/Chihuahua"  # el servidor valida horarios en esta zona; el navegador del QA debe usar la misma
 PHONE = "5551234567"
 PASS = "clave-de-prueba-12"
 SHOTS = os.environ.get("QA_SHOTS")
@@ -189,7 +192,7 @@ def attendance_flows(browser, make, base: str, keys: dict[str, str], data: str) 
     payroll_before = fetch(admin, base, "staff")[1]
 
     # Administración: turno diurno capturado desde el formulario y revisado en la vista (escritorio)
-    desk = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX")
+    desk = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX", timezone_id=ZONE)
     ap = desk.new_page()
     admin_login(ap, base, keys["admin"])
     for kind, at in (("Entrada", "2026-12-06T08:03"), ("Inicio de descanso", "2026-12-06T12:00"),
@@ -254,8 +257,8 @@ def attendance_flows(browser, make, base: str, keys: dict[str, str], data: str) 
     shot(ap, "admin-escritorio-correccion")
 
     # Producción registrada por Administración: movimiento con empleado y capturista
-    capture(ap, "Luis", "Entrada")
-    open_day(ap, "2026-12-07")
+    capture(ap, "Luis", "Entrada")    # sin hora: usa el reloj del servidor, así que la fila es la de hoy en Chihuahua
+    open_day(ap, datetime.now(ZoneInfo(ZONE)).date().isoformat())
     day_row(ap, "Luis").locator("summary").click()
     expect(day_row(ap, "Luis")).to_contain_text("Capturó: admin")
     luis_events = count(data, f"SELECT COUNT(*) FROM attendance_events WHERE employee_id={ids['Luis Producción']}")
@@ -263,7 +266,7 @@ def attendance_flows(browser, make, base: str, keys: dict[str, str], data: str) 
 
     # Reparto: «En pausa» no genera descanso laboral
     before = count(data)
-    rider = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, locale="es-MX")
+    rider = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, locale="es-MX", timezone_id=ZONE)
     rp = rider.new_page()
     rp.goto(base + "/repartidor.html")
     rp.locator("dialog.login input[name=password]").fill(keys["repartidor1"])
@@ -277,7 +280,7 @@ def attendance_flows(browser, make, base: str, keys: dict[str, str], data: str) 
          f"Luis: 1 movimiento «Capturó: admin»; pausa de Reparto: sesión «false», {before} movimientos antes y después")
 
     # Checador móvil: doble toque, respuesta perdida y recarga
-    mob = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, locale="es-MX")
+    mob = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, locale="es-MX", timezone_id=ZONE)
     page = mob.new_page()
     page.goto(base + "/checador.html")
     person_login(page, "ana.qa")
@@ -376,7 +379,7 @@ def attendance_flows(browser, make, base: str, keys: dict[str, str], data: str) 
     note("Una persona consulta o modifica la asistencia de otra", "El servidor lo rechaza", "consultar, registrar, corregir y ver el día de otro: 403 en los cuatro; sin cambios")
 
     # Administración en móvil: sin desborde de la página
-    am = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX")
+    am = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX", timezone_id=ZONE)
     mp = am.new_page()
     admin_login(mp, base, keys["admin"])
     open_day(mp, "2026-12-06")
@@ -392,7 +395,7 @@ def attendance_flows(browser, make, base: str, keys: dict[str, str], data: str) 
 def prepayroll_flow(browser, base: str, keys: dict[str, str], admin: BrowserContext, ids: dict[str, int], outsider: BrowserContext) -> None:
     """Prenómina: sin tarifa no se aprueba; tarifa + permiso con goce explican cada importe; lo aprobado se conserva."""
     assert send(admin, base, "staff", action="shift", employee=ids["Marta Producción"], starts="2026-12-04T08:00", ends="2026-12-04T16:00")[0] == 200
-    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX")
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX", timezone_id=ZONE)
     page = ctx.new_page()
     page.goto(base + "/admin.html")
     page.locator("dialog.login input[name=password]").fill(keys["admin"])
@@ -433,7 +436,7 @@ def prepayroll_flow(browser, base: str, keys: dict[str, str], admin: BrowserCont
     form.locator("button[type=submit]").click()
     expect(page.locator("tfoot")).to_contain_text("$1,868.00")
     assert fetch(outsider, base, "prepayroll?employee=1&starts=2026-12-01&ends=2026-12-07")[0] == 403
-    phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX").new_page()
+    phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX", timezone_id=ZONE).new_page()
     phone.goto(base + "/admin.html")
     phone.locator("dialog.login input[name=password]").fill(keys["admin"])
     phone.locator("dialog.login button").click()
@@ -468,7 +471,7 @@ def cash_flow(browser, make, base: str, keys: dict[str, str], data: str) -> None
             db.execute("INSERT INTO orders VALUES(?,?)", (oid, json.dumps(dict(
                 id=oid, type=typ, status="done", pay=pay, total=total, paid=True, paymentStatus="pagado", at=now, completedAt=now,
                 name="QA", phone="", addr="", slot="", note="", items=[], sub=total, fee=0))))
-    page = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX").new_page()
+    page = browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX", timezone_id=ZONE).new_page()
     page.goto(base + "/admin.html")
     page.locator("dialog.login input[name=password]").fill(keys["admin"])
     page.locator("dialog.login button").click()
@@ -532,7 +535,7 @@ def cash_flow(browser, make, base: str, keys: dict[str, str], data: str) -> None
     expect(page.locator("#cash-open-title")).to_be_visible()  # la pestaña se conserva con #corte
     expect(page.locator("[data-cash-content] tbody tr", has_text="Faltan $2.00")).to_contain_text("Sin pendientes")
     # Móvil: las tablas pasan a tarjetas, sin desborde horizontal.
-    phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX").new_page()
+    phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, locale="es-MX", timezone_id=ZONE).new_page()
     phone.goto(base + "/admin.html")
     phone.locator("dialog.login input[name=password]").fill(keys["admin"])
     phone.locator("dialog.login button").click()
@@ -562,7 +565,7 @@ def main() -> int:
         base = f"http://127.0.0.1:{port}"
         keys = json.loads((Path(data) / "accesos.json").read_text())
         browser = pw.chromium.launch()
-        make = lambda: browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX")  # noqa: E731
+        make = lambda: browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-MX", timezone_id=ZONE)  # noqa: E731
         try:
             ctx = make()
             page = ctx.new_page()
