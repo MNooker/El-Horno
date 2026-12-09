@@ -9,6 +9,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -122,3 +123,8 @@ LOCAL_TZ = ZoneInfo(TZ_NAME)
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def today() -> str:
+    """Fecha de hoy en la zona del negocio: la pantalla no calcula fechas de negocio con UTC."""
+    return datetime.fromtimestamp(now_ms() / 1000, LOCAL_TZ).date().isoformat()

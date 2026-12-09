@@ -73,9 +73,11 @@ class PrepayrollTests(unittest.TestCase):
             with self.assertRaisesRegex(core.Invalid, 'identificador'):
                 self.approve(request_id=bad, starts='2026-12-01', ends='2026-12-07')
 
-    def approve(self, request_id=None, **period):
-        return self.act(action='approve', employee=self.rider, requestId=request_id or secrets.token_hex(8),
-                        **({'starts': '2026-12-01', 'ends': '2026-12-07'} | period))
+    def approve(self, request_id=None, digest=..., **period):
+        window = {'starts': '2026-12-01', 'ends': '2026-12-07'} | period
+        if digest is ...:    # como la pantalla: primero calcula el periodo y luego aprueba lo que vio
+            digest = self.view(window['starts'], window['ends'])['digest']
+        return self.act(action='approve', employee=self.rider, requestId=request_id or secrets.token_hex(8), digest=digest, **window)
 
     # -- caso de aceptación --------------------------------------------------- #
     def test_period_with_known_rate_one_leave_and_one_delivery_explains_each_amount(self):
@@ -207,9 +209,29 @@ class PrepayrollTests(unittest.TestCase):
         spaced = self.approve('retry-0001', starts=' 2026-12-01', ends='2026-12-07 ')    # misma operación con espacios sobrantes
         self.assertEqual((spaced['id'], spaced['replayed']), (first['id'], True))
         with self.assertRaisesRegex(core.Invalid, 'otra operación'):
-            self.approve('retry-0001', starts='2026-12-01', ends='2026-12-09')
+            self.approve('retry-0001', digest='sin-calcular', starts='2026-12-01', ends='2026-12-09')
         with self.assertRaisesRegex(core.Invalid, 'ya está aprobado'):
             self.approve('retry-0002')
+
+    def test_approval_refuses_a_calculation_that_changed_after_it_was_reviewed(self):
+        reviewed = self.view()
+        self.assertIn('digest', reviewed)
+        self.delivery('EH-9002', 5)    # llega entre la revisión y el clic en Aprobar
+        with self.assertRaisesRegex(core.Invalid, 'cambió'):
+            self.approve(digest=reviewed['digest'])
+        self.assertEqual(self.count('prepayrolls'), 0)
+        fresh = self.view()
+        self.assertEqual(self.approve(digest=fresh['digest'])['totalCents'], fresh['totalCents'])
+
+    def test_approval_without_the_reviewed_digest_is_refused(self):
+        with self.assertRaisesRegex(core.Invalid, 'cálculo'):
+            self.approve(digest=None)
+        self.assertEqual(self.count('prepayrolls'), 0)
+
+    def test_the_server_gives_the_screen_todays_date_in_the_business_zone_not_in_utc(self):
+        late = int(datetime(2026, 12, 31, 19, 0, tzinfo=TZ).timestamp() * 1000)    # en UTC ya es 2027-01-01
+        with patch.object(core, 'now_ms', lambda: late), core.connect() as db:
+            self.assertEqual(staff.staff_records(db).get('today'), '2026-12-31')
 
     def test_only_admin_can_read_or_change_prepayroll(self):
         for data in (dict(action='rate', employee=self.rider, hourly=100.0, **{'from': '2026-12-09'}),

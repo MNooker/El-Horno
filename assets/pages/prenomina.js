@@ -1,7 +1,7 @@
 // Prenómina para Administración: tarifa por hora, permisos y desglose aprobado por periodo.
 const Prepayroll = (() => {
   const NETWORK = ['network', 'timeout', 'server', 'response'];
-  let root, people = [], view = null, busy = false, approveId = null, shown = false;
+  let root, people = [], today = '', view = null, busy = false, approveId = null, shown = false;  // today: fecha de hoy en Chihuahua, la da el servidor
 
   const status = () => root.querySelector('[data-prepayroll-status]');
   const say = (text, focus = false) => { status().textContent = text; if (focus) status().focus(); };
@@ -18,8 +18,7 @@ const Prepayroll = (() => {
   }
 
   function render(keep) {
-    const first = new Date().toISOString().slice(0, 8) + '01', today = new Date().toISOString().slice(0, 10);
-    const values = keep || {employee: people[0]?.id, starts: first, ends: today};
+    const values = keep || {employee: people[0]?.id, starts: today.slice(0, 8) + '01', ends: today};
     root.querySelector('[data-prepayroll-content]').innerHTML = `<div class="att">
       <form class="att-bar" data-prepayroll-period><label>Empleado<select name="employee" required>${people.map(p => `<option value="${p.id}" ${p.id === values.employee ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
         <label>Desde<input type="date" name="starts" value="${values.starts}" required></label><label>Hasta<input type="date" name="ends" value="${values.ends}" required></label>
@@ -47,11 +46,11 @@ const Prepayroll = (() => {
         <tfoot><tr><th scope="row" colspan="2">Total</th><td data-label="Total"><b>${cash(view.totalCents)}</b></td></tr></tfoot></table></div>` : '<p class="muted">No hay nada que pagar en este periodo.</p>'}${approval}</section>`;
   }
 
-  async function run(work, message) {
+  async function run(work, message, target) {
     if (busy) return;
     busy = true; say('Procesando…');
     root.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    const keep = period();
+    const keep = target || period();
     try { await work(); view = keep ? await request(`prepayroll?employee=${keep.employee}&starts=${keep.starts}&ends=${keep.ends}`) : view; render(keep); say(message); }
     catch (error) {
       if (!NETWORK.includes(error.kind)) approveId = null;  // en fallos de red se conserva el mismo requestId
@@ -70,8 +69,10 @@ const Prepayroll = (() => {
     });
     root.addEventListener('click', event => {
       if (!event.target.closest('[data-prepayroll-approve]') || busy) return;
-      const now = period(); approveId ??= newId();
-      run(() => request('prepayroll', {action: 'approve', ...now, requestId: approveId}), 'Prenómina aprobada.');
+      // Se aprueba lo que la pantalla muestra (view), no lo que el formulario diga ahora.
+      const seen = {employee: view.employee.id, starts: view.starts, ends: view.ends};
+      approveId ??= newId();
+      run(() => request('prepayroll', {action: 'approve', ...seen, digest: view.digest, requestId: approveId}), 'Prenómina aprobada.', seen);
     });
   }
 
@@ -80,7 +81,7 @@ const Prepayroll = (() => {
     if (visible === shown) return;
     shown = visible;
     if (!visible || people.length) return;
-    try { people = (await request('staff')).employees.filter(p => p.active); render(); say(''); }
+    try { const records = await request('staff'); people = records.employees.filter(p => p.active); today = records.today; render(); say(''); }
     catch (error) { say(error.message, true); }
   }
 

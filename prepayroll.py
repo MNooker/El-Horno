@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections import defaultdict
@@ -18,6 +19,11 @@ from staff import staff_date
 def pay_cents(rate_cents: int, seconds: int) -> int:
     """Importe de un renglón: tarifa por hora × tiempo, a centavos (mitad hacia arriba), sin float."""
     return int((Decimal(rate_cents) * seconds / 3600).quantize(Decimal(1), ROUND_HALF_UP))
+
+
+def lines_digest(employee: int, starts: str, ends: str, lines: list[dict[str, Any]]) -> str:
+    """Huella del desglose que Administración revisó: aprobar solo vale para ese cálculo exacto."""
+    return hashlib.sha256(json.dumps([employee, starts, ends, lines], sort_keys=True).encode()).hexdigest()[:16]
 
 
 def prepayroll_view(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]:
@@ -79,6 +85,7 @@ def prepayroll_view(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]
     lines.sort(key=lambda x: (x["day"], x["kind"], x.get("order", "")))
     return {"employee": {"id": person[0], "name": person[1], "role": person[2]}, "starts": starts, "ends": ends,
             "lines": lines, "totalCents": sum(x["amountCents"] for x in lines), "blockers": blockers, "approved": False,
+            "digest": lines_digest(person[0], starts, ends, lines),
             "rates": [{"from": f, "hourlyCents": c} for f, c in rates],
             "absences": [{"day": r[0], "paid": bool(r[1]), "reason": r[2]} for r in absences.values()]}
 
@@ -124,6 +131,7 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
     if view["blockers"]:
         raise Invalid("Resuelve los pendientes antes de aprobar: " + view["blockers"][0])
     require(view["lines"], "No hay nada que pagar en ese periodo.")
+    require(a.get("digest") == view["digest"], "El cálculo cambió desde que lo revisaste. Vuelve a calcular el periodo antes de aprobar.")
     detail = json.dumps(view | {"approvedBy": actor["label"], "approvedAt": now}, ensure_ascii=False)
     pid = db.execute("INSERT INTO prepayrolls(employee_id,starts,ends,total_cents,detail,approved_by,approved_at,request_id) VALUES(?,?,?,?,?,?,?,?)",
                      (a["employee"], view["starts"], view["ends"], view["totalCents"], detail, actor["label"], now, rid)).lastrowid

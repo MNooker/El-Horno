@@ -9,7 +9,7 @@ import sqlite3
 from datetime import date, datetime
 from typing import Any
 
-from core import Invalid, MAX_ID, PROFILES, ROLES, integer, money, require, text
+from core import Invalid, MAX_ID, PROFILES, ROLES, integer, money, require, text, today
 from database import read
 
 
@@ -20,6 +20,7 @@ def password_digest(password: str, salt: bytes) -> bytes:
 def staff_records(db: sqlite3.Connection) -> dict[str, Any]:
     db.row_factory = sqlite3.Row
     return {
+        "today": today(),
         "employees": [dict(row) for row in db.execute(
             "SELECT id,name,role,username,active FROM employees ORDER BY active DESC,name,id"
         )],
