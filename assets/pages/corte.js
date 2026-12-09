@@ -25,7 +25,7 @@ const CashCut = (() => {
         <button class="btn ghost sm" type="button" data-cash-refresh>Actualizar ventas</button></p>
       <div class="tw" tabindex="0" role="region" aria-label="Ventas del corte por método de pago"><table><thead><tr><th scope="col">Método</th><th scope="col">Ventas</th><th scope="col">Importe</th></tr></thead><tbody>${methods}</tbody></table></div>
       ${view.courierCashCents ? `<p class="muted">De ese efectivo, ${money(view.courierCashCents)} lo cobraron repartidores a domicilio: no está en el cajón y no cuenta en el esperado.</p>` : ''}
-      <form class="att-capture" data-cash-form novalidate>
+      <form class="att-capture" data-cash-form data-own-errors novalidate>
         ${field('float', 'Fondo inicial en caja ($)', '(obligatorio)', true)}
         ${field('counted', 'Efectivo contado ($)', '(obligatorio)', true)}
         ${field('note', 'Motivo de la diferencia', '(obligatorio si hay diferencia)', false)}
