@@ -213,8 +213,8 @@ def journey_row(journey: dict[str, Any], employee: int, data: dict[str, Any]) ->
     start = datetime.fromisoformat(journey["events"][0]["at"])
     closed = journey["events"][-1]["kind"] == "out"
     end = datetime.fromisoformat(journey["events"][-1]["at"]) if closed else None
-    # Una jornada abierta sigue en curso: se liga sin límite superior.
-    fits = [s for s in data["shifts"][employee] if s["start"] < (end or datetime.max.replace(tzinfo=timezone.utc)) and s["end"] > start]
+    # Una jornada abierta sigue en curso hasta ahora: no se liga a un turno que aún no empieza.
+    fits = [s for s in data["shifts"][employee] if s["start"] < (end or utcnow()) and s["end"] > start]
     shift = min(fits, key=lambda s: (abs(s["start"] - start), s["start"]), default=None)
     shown = shift["start"].date() if shift else start.astimezone(LOCAL_TZ).date()
     pause = sum(int((datetime.fromisoformat(b[1]["at"]) - datetime.fromisoformat(b[0]["at"])).total_seconds())

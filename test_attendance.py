@@ -103,6 +103,16 @@ class AttendanceTests(unittest.TestCase):
         self.assertEqual(later['rows'], [])
         self.assertEqual([r['employee']['name'] for r in later['review']], ['Ana Caja'])
 
+    def test_open_journey_is_not_linked_to_a_shift_that_has_not_started(self):
+        ana = self.hire('Ana Caja')
+        self.shift(ana, '2026-12-08T08:00', '2026-12-08T16:00')    # solo tiene turno mañana
+        self.punch(self.actor(ana, 'ana.caja'), 'in', local(7, 20, 0))
+        today = self.day('2026-12-07', now=local(7, 20, 30))
+        self.assertEqual([r['employee']['name'] for r in today['rows']], ['Ana Caja'])
+        self.assertEqual(today['rows'][0]['flags'], ['open', 'no_shift'])
+        tomorrow = self.day('2026-12-08', now=local(7, 20, 30))['rows']    # su turno sigue ahí, pero sin la jornada de hoy
+        self.assertEqual([r['entry'] for r in tomorrow], [None])
+
     def test_journey_without_shift_is_marked_for_review(self):
         ana = self.hire('Ana Caja')
         who = self.actor(ana, 'ana.caja')
