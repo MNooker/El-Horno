@@ -3,6 +3,7 @@ import json
 import secrets
 import sqlite3
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -226,6 +227,25 @@ class PrepayrollTests(unittest.TestCase):
             self.approve('retry-0001', digest='sin-calcular', starts='2026-12-01', ends='2026-12-09')
         with self.assertRaisesRegex(core.Invalid, 'ya está aprobado'):
             self.approve('retry-0002')
+
+    def test_two_simultaneous_approvals_of_the_same_period_leave_one_prepayroll(self):
+        digest = self.view()['digest']
+        both, results = threading.Barrier(2), []
+        def approve(n):
+            both.wait()
+            try:
+                with core.LOCK, core.connect() as db:        # igual que Handler.write_as_actor
+                    db.execute('BEGIN IMMEDIATE')
+                    results.append(prepayroll.prepayroll_action(db, dict(action='approve', employee=self.rider, starts='2026-12-01',
+                                                                        ends='2026-12-07', digest=digest, requestId=f'race-000{n}'), ADMIN))
+            except core.Invalid as error:
+                results.append(error)
+        threads = [threading.Thread(target=approve, args=(n,)) for n in (1, 2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sorted(type(r).__name__ for r in results), ['Invalid', 'dict'], results)
+        self.assertEqual(self.count('prepayrolls'), 1)
+        self.assertEqual(self.count('prepayroll_deliveries'), 0)
 
     def test_approval_refuses_a_calculation_that_changed_after_it_was_reviewed(self):
         reviewed = self.view()

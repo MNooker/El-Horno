@@ -142,6 +142,19 @@ class CashTests(unittest.TestCase):
         closed = self.close(float=0, counted=135.00, requestId='req-00000002', windowEnd=fresh['windowEnd'])
         self.assertEqual(closed['differenceCents'], 0)
 
+    def test_a_screen_that_saw_the_cut_before_another_closing_cannot_close_it_again(self):
+        self.sale('EH-1', 'pos', 'cash', 50.00)
+        seen = self.view(float=0)['windowEnd']                           # dos cajas ven el mismo corte abierto
+        self.clock = ms(8, 20, 5)
+        self.close(float=0, counted=50.00, requestId='req-00000001', windowEnd=seen)
+        self.clock = ms(8, 21)
+        with self.assertRaisesRegex(core.Invalid, 'ya se cerró'):
+            self.close(float=0, counted=50.00, note='cierre repetido', requestId='req-00000002', windowEnd=seen)
+        with core.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM cash_closings').fetchone()[0], 1)
+        fresh = self.view(float=0)['windowEnd']                          # con la pantalla actualizada sí se puede cerrar el siguiente
+        self.assertEqual(self.close(float=0, counted=0, requestId='req-00000003', windowEnd=fresh)['differenceCents'], 0)
+
     def test_closing_must_say_which_cut_was_seen(self):
         with self.assertRaisesRegex(core.Invalid, 'Actualiza'):
             with core.connect() as db:
@@ -281,6 +294,20 @@ class CashHttpTests(unittest.TestCase):
         self.assertEqual((status, detail['complete']), (200, True))
         self.login('repartidor1')
         self.assertEqual(self.call('/api/cash?float=0')[0], 403)
+
+    def test_two_boxes_closing_the_same_cut_at_once_leave_a_single_closing(self):
+        self.login('caja')
+        view = self.call('/api/cash?float=0')[1]
+        both, results = threading.Barrier(2), []
+        def close(n):
+            both.wait()
+            results.append(self.call('/api/cash', dict(action='close', float=0, counted=0, requestId=f'http-race-{n:04d}', windowEnd=view['windowEnd'])))
+        threads = [threading.Thread(target=close, args=(n,)) for n in (1, 2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sorted(status for status, _ in results), [200, 400], results)
+        with core.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM cash_closings').fetchone()[0], 1)
 
     def test_every_endpoint_is_in_the_route_tables_and_unknown_ones_are_refused(self):
         self.assertEqual(set(server.POST_ROUTES), {'/api/login', '/api/logout', '/api/track', '/api/public-contact', '/api/staff',

@@ -106,6 +106,8 @@ def cash_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]
     require(seen is not None, "Actualiza el corte antes de cerrarlo.")
     view = cash_window(db, a)
     require(view["windowEnd"] > view["windowStart"], "El reloj del servidor quedó atrás del último corte.")
+    last = db.execute("SELECT MAX(window_end) FROM cash_closings").fetchone()[0]
+    require(last is None or seen > last, "Este corte ya se cerró desde otra pantalla. Actualiza para ver el corte vigente antes de cerrar.")
     require(cash_window(db, a, seen)["sales"] == view["sales"],
             "Hubo ventas nuevas mientras contabas. Revisa el esperado actualizado y vuelve a cerrar.")
     note = text(a.get("note"), 200)
