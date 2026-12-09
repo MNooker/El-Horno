@@ -4,6 +4,7 @@
   const links = document.querySelector('#staff-links');
   const feedback = document.querySelector('#access-feedback');
   const savedServer = 'el-horno-servidor-personal';
+  const defaultServer = 'tienda.elhornopanaderia.com.mx';
 
   function getOrigin(address) {
     const hasProtocol = /^[a-z][a-z\d+.-]*:\/\//i.test(address);
@@ -48,7 +49,9 @@
     field.removeAttribute('aria-invalid');
   });
   try {
-    field.value = sessionStorage.getItem(savedServer) || '';
-    if (field.value) showLinks();
-  } catch {}
+    field.value = sessionStorage.getItem(savedServer) || defaultServer;
+  } catch {
+    field.value = defaultServer;
+  }
+  showLinks();
 })();

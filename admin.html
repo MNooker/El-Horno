@@ -1,9 +1,10 @@
-<!doctype html><html lang="es-MX"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>El Horno · Administración</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="premium.css"><link rel="stylesheet" href="ux.css"><link rel="stylesheet" href="assets/admin/inventario.css"></head><body>
+<!doctype html><html lang="es-MX"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>El Horno · Administración</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="premium.css"><link rel="stylesheet" href="ux.css"><link rel="stylesheet" href="assets/admin/inventario.css"><link rel="stylesheet" href="assets/pages/asistencia.css"><link rel="stylesheet" href="assets/pages/corte.css"></head><body>
 <main class="wrap" id="main"><div class="work-heading"><div><h1>Administración</h1></div><div class="heading-actions"><a class="btn ghost" href="assets/impresos/El-Horno-Tarjetas-QR.pdf" download>Descargar tarjetas QR</a><button class="btn ghost" id="sound">Activar avisos sonoros</button></div></div><div id="metrics" class="metrics"></div><div id="tabs" class="chips"></div><section class="panel" id="public-contact-settings" aria-labelledby="public-contact-title" hidden>
   <h2 id="public-contact-title">Contacto de la tienda pública</h2>
   <form class="stack" id="public-contact-form">
     <label>WhatsApp con código de país<input type="tel" name="whatsapp" autocomplete="tel" required maxlength="26" placeholder="+52"></label>
     <label>Dirección que se muestra<input name="address" required maxlength="220"></label>
+    <label>Correo de contacto (opcional)<input type="email" name="email" autocomplete="email" maxlength="254"></label>
     <label>Enlace de Google Maps<input type="url" name="maps" required maxlength="1800"></label>
     <div class="heading-actions">
       <button class="btn" type="submit" disabled>Publicar contacto</button>
@@ -13,9 +14,22 @@
   <p id="public-contact-status" class="muted" role="status"></p>
   <button class="btn ghost sm" id="public-contact-retry" type="button" hidden>Volver a cargar</button>
 </section><div id="v"></div>
+<section id="attendance-panel" hidden aria-label="Asistencia">
+  <p data-attendance-status role="status" tabindex="-1"></p>
+  <div data-attendance-content></div>
+</section>
+<section id="prepayroll-panel" hidden aria-label="Prenómina">
+  <p data-prepayroll-status role="status" tabindex="-1"></p>
+  <div data-prepayroll-content></div>
+</section>
+<section id="cash-panel" hidden aria-label="Corte de caja">
+  <p data-cash-status role="status" tabindex="-1"></p>
+  <div data-cash-content></div>
+</section>
 <section id="staff-panel" hidden aria-label="Personal">
   <button class="btn ghost sm" type="button" data-staff-reload>Actualizar personal</button>
   <p data-staff-status role="status" tabindex="-1"></p>
   <div class="stack" data-staff-content></div>
 </section></main>
-<script src="assets/admin/inventario.js"></script><script src="store.js"></script><script src="assets/admin/contacto.js"></script><script src="assets/pages/staff.js"></script><script src="assets/pages/admin.js"></script></body></html>
+<script src="assets/admin/inventario.js"></script><script src="store.js"></script><script src="assets/admin/contacto.js"></script><script src="assets/pages/staff.js"></script><script src="assets/pages/asistencia.js"></script>
+<script src="assets/pages/prenomina.js"></script><script src="assets/pages/corte.js"></script><script src="assets/pages/admin.js"></script></body></html>

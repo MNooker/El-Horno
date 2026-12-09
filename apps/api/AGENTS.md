@@ -1,7 +1,7 @@
 # API del POS — destino FastAPI
 
 Hereda ../../AGENTS.md. Este directorio todavía no contiene una API ejecutable.
-La API activa está en ../../server.py. No sustituirla ni migrar datos implícitamente.
+La API activa está en ../../server.py (HTTP) y sus módulos por dominio en ../../*.py (core, database, sessions, staff, attendance, prepayroll, cash, orders). No sustituirla ni migrar datos implícitamente.
 
 ## Stack al implementar la migración
 Python compatible con el manifiesto, FastAPI, pydantic v2, SQLAlchemy 2.x,

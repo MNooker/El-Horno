@@ -40,7 +40,13 @@ def validate_contact(values: dict) -> dict[str, str]:
     )
     if parsed.scheme != "https" or parsed.netloc.lower() != parsed.hostname or not valid_path or len(maps) > 1800:
         raise ContactError("Usa un enlace de Google Maps que comience con https://.")
-    return {"whatsapp": whatsapp, "address": address, "maps": maps}
+    contact = {"whatsapp": whatsapp, "address": address, "maps": maps}
+    email = str(values.get("email", "")).strip()
+    if email:    # opcional: vacío lo quita de la página pública
+        if len(email) > 254 or not re.fullmatch(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", email):
+            raise ContactError("Escribe un correo válido, por ejemplo nombre@dominio.com.")
+        contact["email"] = email
+    return contact
 
 
 def github_file(token: str, data: dict | None = None) -> dict:

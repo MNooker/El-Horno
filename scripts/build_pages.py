@@ -17,9 +17,11 @@ PUBLIC_FILES = (
     "assets/vendor/gsap.min.js", "assets/icons/storefront.svg", "assets/icons/SOURCES.txt",
 )
 STAFF_PREVIEW_FILES = (
-    "admin.html", "pos.html", "repartidor.html", "personal.html",
+    "admin.html", "pos.html", "repartidor.html", "personal.html", "checador.html",
     "assets/admin/inventario.css", "assets/admin/inventario.js", "assets/admin/contacto.js", "assets/pages/staff.js",
     "assets/pages/admin.js", "assets/pages/pos.js", "assets/pages/courier.js",
+    "assets/pages/checador.js", "assets/pages/asistencia.js", "assets/pages/asistencia.css", "assets/pages/prenomina.js",
+    "assets/pages/corte.js", "assets/pages/corte.css",
 )
 OLD_STOREFRONT_FILES = (
     "app.css", "premium.css", "ux.css", "motion.js", "store.js", "assets/pages/shop.js",

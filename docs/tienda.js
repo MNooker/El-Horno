@@ -314,6 +314,10 @@
       const map = new URL(contact.maps || '', location.href);
       const allowedMap = map.protocol === 'https:' &&
         ['maps.app.goo.gl', 'maps.google.com', 'www.google.com', 'google.com', 'www.google.com.mx', 'google.com.mx'].includes(map.hostname);
+      const email = String(contact.email || '').trim();
+      const validEmail = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(email);   // sin ? ni &: el mailto no puede llevar otros campos
+      $('#contact-email-row').hidden = !validEmail;
+      if (validEmail) Object.assign($('#contact-email'), {textContent: email, href: 'mailto:' + email});
       $('#contact-phone').textContent = contact.whatsapp || 'Por confirmar';
       $('#contact-address').textContent = address || 'Consulta la ubicación en el mapa.';
       whatsapp.hidden = !validPhone(phone);

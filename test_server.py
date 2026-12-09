@@ -15,18 +15,23 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 import public_contact
+import core
+import database
+import orders
+import sessions
+import staff
 import server
 
 
 class HornoTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();server.DB=Path(self.tmp.name)/'test.sqlite3';server.initialize()
+        self.tmp=tempfile.TemporaryDirectory();core.DB=Path(self.tmp.name)/'test.sqlite3';database.initialize()
     def tearDown(self):self.tmp.cleanup()
     def state(self):
-        with server.connect() as db:return server.read(db)
+        with core.connect() as db:return database.read(db)
     def transact(self,action,role='admin',driver=None):
-        with server.LOCK,server.connect() as db:
-            db.execute('BEGIN IMMEDIATE');s=server.read(db);result=server.action(s,action,role,driver);server.write(db,s);return result
+        with core.LOCK,core.connect() as db:
+            db.execute('BEGIN IMMEDIATE');s=database.read(db);result=orders.action(s,action,role,driver);database.write(db,s);return result
     def order(self,typ='delivery',qty=1):
         tomorrow=time.localtime(time.time()+86400);at=int(time.mktime((tomorrow.tm_year,tomorrow.tm_mon,tomorrow.tm_mday,12,0,0,0,0,-1))*1000)
         return {'action':'place','order':dict(type=typ,cart={'p0':qty},expectedPrices={'p0':self.state()['products'][0]['p']},name='Prueba aislada',phone='5551234567',addr='Calle de pruebas 123',pay='cash',received=100,slot='Mañana 12:00',scheduledAt=at)}
@@ -36,15 +41,15 @@ class HornoTests(unittest.TestCase):
         a=self.order();a['order']['requestId']='isolated-retry-key';before=self.state();first=self.transact(a,None);second=self.transact(a,None);after=self.state();self.assertEqual(first,second);self.assertEqual(len(after['orders']),len(before['orders'])+1);self.assertEqual(after['products'][0]['s'],before['products'][0]['s']-1)
     def test_stale_status_does_not_advance_twice(self):
         oid=self.transact(self.order(),None)['id'];a=dict(action='progress',id=oid,expectedStatus='new');self.transact(a)
-        with self.assertRaises(server.Invalid):self.transact(a)
+        with self.assertRaises(core.Invalid):self.transact(a)
     def test_changed_price_is_rejected(self):
         a=self.order();a['order']['expectedPrices']={'p0':1}
-        with self.assertRaises(server.Invalid):self.transact(a,None)
+        with self.assertRaises(core.Invalid):self.transact(a,None)
     def test_delivery_end_to_end(self):
         oid=self.transact(self.order(),None)['id']
         for op in ['progress','progress','accept','pickup']:
             self.transact(dict(action=op,id=oid),'repartidor' if op in ['accept','pickup'] else 'admin')
-        with self.assertRaises(server.Invalid):self.transact(dict(action='deliver',id=oid),'repartidor')
+        with self.assertRaises(core.Invalid):self.transact(dict(action='deliver',id=oid),'repartidor')
         self.transact(dict(action='deliver',id=oid,confirmPayment=True),'repartidor');o=next(o for o in self.state()['orders'] if o['id']==oid);self.assertEqual(o['status'],'done');self.assertTrue(o['paid']);self.assertIn('completedAt',o)
     def test_transfer_requires_manual_payment_confirmation(self):
         action = self.order('pickup')
@@ -57,7 +62,7 @@ class HornoTests(unittest.TestCase):
 
         for _ in range(2):
             self.transact(dict(action='progress', id=oid))
-        with self.assertRaises(server.Invalid):
+        with self.assertRaises(core.Invalid):
             self.transact(dict(action='progress', id=oid))
         self.transact(dict(action='progress', id=oid, confirmPayment=True))
         order = next(o for o in self.state()['orders'] if o['id'] == oid)
@@ -70,51 +75,60 @@ class HornoTests(unittest.TestCase):
             with self.subTest(method=method):
                 action = self.order()
                 action['order']['pay'] = method
-                with self.assertRaises(server.Invalid):
+                with self.assertRaises(core.Invalid):
                     self.transact(action, None)
         self.assertEqual(self.state(), before)
 
     def test_rollback_on_short_stock(self):
         before=self.state()
-        with self.assertRaises(server.Invalid):self.transact(self.order(qty=1000),None)
+        with self.assertRaises(core.Invalid):self.transact(self.order(qty=1000),None)
         self.assertEqual(self.state(),before)
     def test_cancel_returns_stock_once(self):
         before=self.state()['products'][0]['s'];oid=self.transact(self.order(),None)['id'];self.transact(dict(action='cancel',id=oid));self.assertEqual(self.state()['products'][0]['s'],before)
-        with self.assertRaises(server.Invalid):self.transact(dict(action='cancel',id=oid))
+        with self.assertRaises(core.Invalid):self.transact(dict(action='cancel',id=oid))
         self.assertEqual(self.state()['products'][0]['s'],before)
+    def test_public_contact_email_is_optional_and_safe_for_a_mailto_link(self):
+        base = {'whatsapp': '+52 555 000 0000', 'address': 'Dirección de prueba', 'maps': 'https://maps.app.goo.gl/ejemplo'}
+        self.assertEqual(public_contact.validate_contact(base), base)    # sin correo, igual que antes
+        self.assertEqual(public_contact.validate_contact(base | {'email': ' ceo@elhornopanaderia.com.mx '})['email'], 'ceo@elhornopanaderia.com.mx')
+        self.assertNotIn('email', public_contact.validate_contact(base | {'email': ''}))    # vacío lo quita
+        for bad in ('sin-arroba', 'a@b', 'a@b.mx?cc=otro@x.mx', 'a b@c.mx', '<x>@c.mx', 'a@b.mx&bcc=z', 'a' * 70 + '@c.mx'):
+            with self.assertRaises(public_contact.ContactError, msg=bad):
+                public_contact.validate_contact(base | {'email': bad})
+
     def test_role_enforcement(self):
         for role in [None,'caja','repartidor']:
-            with self.assertRaises(server.Invalid):self.transact(dict(action='price',id='p0',value=1),role)
-        with self.assertRaises(server.Invalid):self.transact(self.order('pos'),None)
+            with self.assertRaises(core.Invalid):self.transact(dict(action='price',id='p0',value=1),role)
+        with self.assertRaises(core.Invalid):self.transact(self.order('pos'),None)
     def test_cash_shortage(self):
         a=self.order('pos');a['order']['received']=1
-        with self.assertRaises(server.Invalid):self.transact(a,'caja')
+        with self.assertRaises(core.Invalid):self.transact(a,'caja')
     def test_empty_cart_and_fractional_stock(self):
         a=self.order();a['order']['cart']={}
-        with self.assertRaises(server.Invalid):self.transact(a,None)
+        with self.assertRaises(core.Invalid):self.transact(a,None)
         a=self.order(qty=1.5)
-        with self.assertRaises(server.Invalid):self.transact(a,None)
+        with self.assertRaises(core.Invalid):self.transact(a,None)
     def test_competing_sales_last_piece(self):
         self.transact(dict(action='stock',id='p0',delta=1-self.state()['products'][0]['s']))
         def sale(_):
             try:return self.transact(self.order('pos'),'caja')
-            except server.Invalid:return None
+            except core.Invalid:return None
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:results=list(ex.map(sale,range(2)))
         self.assertEqual(sum(x is not None for x in results),1);self.assertEqual(self.state()['products'][0]['s'],0)
     def test_pickup_confirmation_and_persistence(self):
         oid=self.transact(self.order('pickup'),None)['id']
         for _ in range(2):self.transact(dict(action='progress',id=oid))
-        with self.assertRaises(server.Invalid):self.transact(dict(action='progress',id=oid))
-        self.transact(dict(action='progress',id=oid,confirmPayment=True));server.initialize();self.assertEqual(next(o for o in self.state()['orders'] if o['id']==oid)['status'],'done')
+        with self.assertRaises(core.Invalid):self.transact(dict(action='progress',id=oid))
+        self.transact(dict(action='progress',id=oid,confirmPayment=True));database.initialize();self.assertEqual(next(o for o in self.state()['orders'] if o['id']==oid)['status'],'done')
     def test_schedule_and_settings(self):
         a=self.order();a['order']['scheduledAt']=0
-        with self.assertRaises(server.Invalid):self.transact(a,None)
-        with self.assertRaises(server.Invalid):self.transact(dict(action='site',key='open',value=23))
+        with self.assertRaises(core.Invalid):self.transact(a,None)
+        with self.assertRaises(core.Invalid):self.transact(dict(action='site',key='open',value=23))
     def test_money_uses_decimal_and_rejects_invalid_values(self):
-        self.assertEqual(server.money(0.29)*3, Decimal('0.87'))
+        self.assertEqual(core.money(0.29)*3, Decimal('0.87'))
         for value in [True, '1.00', -1, 0.001, float('nan'), float('inf'), 100000.01]:
-            with self.subTest(value=value), self.assertRaises(server.Invalid):
-                server.money(value)
+            with self.subTest(value=value), self.assertRaises(core.Invalid):
+                core.money(value)
 
     def test_fractional_prices_fee_and_exact_cash(self):
         self.transact(dict(action='price',id='p0',value=0.1))
@@ -132,7 +146,7 @@ class HornoTests(unittest.TestCase):
 
     def test_cashier_cannot_cancel_or_restore_inventory(self):
         oid=self.transact(self.order(),None)['id'];before=self.state()
-        with self.assertRaises(server.Invalid):
+        with self.assertRaises(core.Invalid):
             self.transact(dict(action='cancel',id=oid),'caja')
         self.assertEqual(self.state(),before)
         self.transact(dict(action='cancel',id=oid),'admin')
@@ -141,51 +155,51 @@ class HornoTests(unittest.TestCase):
     def test_nested_invalid_payloads_do_not_mutate_state(self):
         before=self.state()
         for payload in [dict(action='place',order=[]),dict(action='product',product=None)]:
-            with self.assertRaises(server.Invalid):self.transact(payload)
+            with self.assertRaises(core.Invalid):self.transact(payload)
         self.assertEqual(self.state(),before)
     def test_web_order_requires_expected_prices(self):
         a=self.order();del a['order']['expectedPrices']
-        with self.assertRaises(server.Invalid):self.transact(a,None)
+        with self.assertRaises(core.Invalid):self.transact(a,None)
     def test_phone_active_order_and_piece_caps(self):
-        for _ in range(server.MAX_ACTIVE_PER_PHONE):self.transact(self.order(),None)
-        with self.assertRaises(server.Invalid):self.transact(self.order(),None)
-        with self.assertRaises(server.Invalid):
-            a=self.order(qty=server.MAX_ONLINE_PIECES+1);a['order']['phone']='5559876543';self.transact(a,None)
+        for _ in range(orders.MAX_ACTIVE_PER_PHONE):self.transact(self.order(),None)
+        with self.assertRaises(core.Invalid):self.transact(self.order(),None)
+        with self.assertRaises(core.Invalid):
+            a=self.order(qty=orders.MAX_ONLINE_PIECES+1);a['order']['phone']='5559876543';self.transact(a,None)
     def test_unattended_web_order_expires_and_restocks(self):
         before=self.state()['products'][0]['s'];oid=self.transact(self.order(),None)['id']
-        with server.LOCK,server.connect() as db:
-            db.execute('BEGIN IMMEDIATE');s=server.read(db);o=next(o for o in s['orders'] if o['id']==oid);o['scheduledAt']=1;server.write(db,s)
+        with core.LOCK,core.connect() as db:
+            db.execute('BEGIN IMMEDIATE');s=database.read(db);o=next(o for o in s['orders'] if o['id']==oid);o['scheduledAt']=1;database.write(db,s)
         self.transact(dict(action='stock',id='p0',delta=0));after=self.state()
         self.assertEqual(next(o for o in after['orders'] if o['id']==oid)['status'],'cancel');self.assertEqual(after['products'][0]['s'],before)
         self.assertTrue(all(o['status']!='cancel' for o in after['orders'] if o.get('demo')))
     def test_role_views_limit_personal_data(self):
         self.transact(self.order(),None);s=self.state();oid=s['orders'][0]['id']
-        self.assertEqual(server.view_for(s,None)['orders'],[])
-        self.assertTrue(all(o['type']=='pos' for o in server.view_for(s,'caja')['orders']))
-        courier=server.view_for(s,'repartidor');self.assertTrue(courier['waiting']>=1)
+        self.assertEqual(orders.view_for(s,None)['orders'],[])
+        self.assertTrue(all(o['type']=='pos' for o in orders.view_for(s,'caja')['orders']))
+        courier=orders.view_for(s,'repartidor');self.assertTrue(courier['waiting']>=1)
         self.assertNotIn(oid,[o['id'] for o in courier['orders']])
         offer=next(o for o in courier['orders'] if o['status']=='ready')
         self.assertTrue(offer['approx']);self.assertTrue(all(k not in offer for k in ('phone','name','note')))
-        self.assertIn(oid,[o['id'] for o in server.view_for(s,'admin')['orders']])
+        self.assertIn(oid,[o['id'] for o in orders.view_for(s,'admin')['orders']])
     def test_five_drivers_are_isolated(self):
-        self.assertEqual(len(server.DRIVERS),5);self.assertEqual(len({server.CREDENTIALS[f'repartidor{i}'] for i in range(1,6)}),5)
+        self.assertEqual(len(core.DRIVERS),5);self.assertEqual(len({core.CREDENTIALS[f'repartidor{i}'] for i in range(1,6)}),5)
         def ready():
             oid=self.transact(self.order(),None)['id']
             for op in ('progress','progress'):self.transact(dict(action=op,id=oid),'caja')
             return oid
         a,b=ready(),ready();d1,d2='Repartidor 1','Repartidor 2'
         self.transact(dict(action='accept',id=a),'repartidor',d1);self.transact(dict(action='accept',id=b),'repartidor',d2)
-        with self.assertRaises(server.Invalid):self.transact(dict(action='pickup',id=a),'repartidor',d2)
+        with self.assertRaises(core.Invalid):self.transact(dict(action='pickup',id=a),'repartidor',d2)
         self.transact(dict(action='pickup',id=a),'repartidor',d1)
-        s=self.state();v2=server.view_for(s,'repartidor',d2)
+        s=self.state();v2=orders.view_for(s,'repartidor',d2)
         self.assertEqual(v2['me'],d2);self.assertNotIn(a,[o['id'] for o in v2['orders']]);self.assertIn(b,[o['id'] for o in v2['orders']])
     def test_status_changes_are_audited(self):
         oid=self.transact(self.order(),None)['id'];self.transact(dict(action='progress',id=oid),'caja')
         log=next(o for o in self.state()['orders'] if o['id']==oid)['log'];self.assertEqual([(x['by'],x['op']) for x in log],[('cliente','place'),('caja','progress')])
     def test_throttle_blocks_and_recovers(self):
-        for _ in range(3):server.strike('t:x')
-        with self.assertRaises(server.TooMany):server.check_limit('t:x',3,60)
-        server.forgive('t:x');server.check_limit('t:x',3,60)
+        for _ in range(3):sessions.strike('t:x')
+        with self.assertRaises(core.TooMany):sessions.check_limit('t:x',3,60)
+        sessions.forgive('t:x');sessions.check_limit('t:x',3,60)
     def test_static_whitelist_decodes_before_validating(self):
         for bad in ['/server.py','/data/accesos.json','/assets/..%2fserver.py','/assets/%2e%2e/server.py','/assets/../server.py','/assets/..%5cserver.py','/%2e%2e/server.py']:
             self.assertFalse(server.static_ok(bad),bad)
@@ -211,7 +225,7 @@ class HornoTests(unittest.TestCase):
                 result.exception.close()
 
             forbidden(cashier)
-            request(admin, 'login', dict(role='admin', password=server.CREDENTIALS['admin']))
+            request(admin, 'login', dict(role='admin', password=core.CREDENTIALS['admin']))
             credential = 'prueba-individual-aislada'
             result = request(admin, 'staff', dict(action='hire', name='Prueba Caja', role='caja',
                                                    username='prueba.caja', password=credential))
@@ -225,30 +239,30 @@ class HornoTests(unittest.TestCase):
             self.assertEqual(request(admin, 'staff')['employees'][0]['active'], 0)
 
     def test_shift_and_payroll_records_persist_without_overlap(self):
-        with server.connect() as db:
-            server.staff_action(db, dict(action='hire', name='Prueba Producción', role='produccion'))
+        with core.connect() as db:
+            staff.staff_action(db, dict(action='hire', name='Prueba Producción', role='produccion'))
             employee = db.execute('SELECT id FROM employees').fetchone()[0]
             shift = dict(action='shift', employee=employee, starts='2026-12-07T22:00', ends='2026-12-08T06:00')
-            server.staff_action(db, shift)
-            with self.assertRaises(server.Invalid):
-                server.staff_action(db, shift | {'starts': '2026-12-08T05:00', 'ends': '2026-12-08T07:00'})
+            staff.staff_action(db, shift)
+            with self.assertRaises(core.Invalid):
+                staff.staff_action(db, shift | {'starts': '2026-12-08T05:00', 'ends': '2026-12-08T07:00'})
             payroll = dict(action='payroll', employee=employee, starts='2026-12-01', ends='2026-12-07',
                            gross=1000.05, deductions=200.04)
-            server.staff_action(db, payroll)
-            with self.assertRaises(server.Invalid):
-                server.staff_action(db, payroll | {'starts': '2026-12-07', 'ends': '2026-12-14'})
-        server.initialize()
-        with server.connect() as db:
-            records = server.staff_records(db)
+            staff.staff_action(db, payroll)
+            with self.assertRaises(core.Invalid):
+                staff.staff_action(db, payroll | {'starts': '2026-12-07', 'ends': '2026-12-14'})
+        database.initialize()
+        with core.connect() as db:
+            records = staff.staff_records(db)
             self.assertEqual(records['shifts'][0]['ends'], '2026-12-08T06:00')
             entry = records['payroll'][0]
             self.assertEqual(entry['gross_cents'] - entry['deductions_cents'], 80001)
             self.assertIsNone(entry['paid_at'])
-            server.staff_action(db, dict(action='pay', id=entry['id']))
-            with self.assertRaises(server.Invalid):
-                server.staff_action(db, dict(action='pay', id=entry['id']))
-        with server.connect() as db:
-            self.assertIsNotNone(server.staff_records(db)['payroll'][0]['paid_at'])
+            staff.staff_action(db, dict(action='pay', id=entry['id']))
+            with self.assertRaises(core.Invalid):
+                staff.staff_action(db, dict(action='pay', id=entry['id']))
+        with core.connect() as db:
+            self.assertIsNotNone(staff.staff_records(db)['payroll'][0]['paid_at'])
 
     def test_stalled_request_is_dropped(self):
         self.assertEqual(server.Handler.timeout,15)
@@ -283,7 +297,7 @@ class HornoTests(unittest.TestCase):
             with self.assertRaises(HTTPError) as ctx:
                 get('/api/public-contact')
             self.assertEqual(ctx.exception.code, 403)
-            post('/api/login', dict(role='caja', password=server.CREDENTIALS['caja']))
+            post('/api/login', dict(role='caja', password=core.CREDENTIALS['caja']))
             with self.assertRaises(HTTPError) as ctx:
                 post('/api/public-contact', {})
             self.assertEqual(ctx.exception.code, 403)
@@ -296,7 +310,7 @@ class HornoTests(unittest.TestCase):
                 with self.assertRaises(HTTPError) as ctx:get(path)
                 self.assertEqual(ctx.exception.code,404)
             with self.assertRaises(HTTPError):post('/api/action',dict(action='stock',id='p0',delta=1))
-            post('/api/login',dict(role='admin',password=server.CREDENTIALS['admin']));self.assertEqual(get('/api/state')['role'],'admin')
+            post('/api/login',dict(role='admin',password=core.CREDENTIALS['admin']));self.assertEqual(get('/api/state')['role'],'admin')
             contact = {
                 'whatsapp': '+52 555 000 0000',
                 'address': 'Dirección de prueba',

@@ -3,6 +3,15 @@ const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelecto
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $m=n=>'$'+Number(n).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2});
 // Estimación visual en centavos enteros; el servidor sigue siendo la autoridad.
+const SHOP_TZ='America/Chihuahua';   // zona con la que el servidor valida los horarios (core.TZ_NAME)
+const shopClock=new Intl.DateTimeFormat('en-US',{timeZone:SHOP_TZ,hourCycle:'h23',year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'});
+function shopWall(ms){const w={};for(const p of shopClock.formatToParts(ms))w[p.type]=+p.value;return w}
+// Instante en que el reloj de la tienda marca esa fecha y hora; no depende de la zona del navegador.
+function shopInstant(y,mo,d,h,mi){const want=Date.UTC(y,mo-1,d,h,mi);let at=want;for(let i=0;i<2;i++){const w=shopWall(at);at+=want-Date.UTC(w.year,w.month-1,w.day,w.hour,w.minute)}return at}
+function shopSlots(now,min,open,close){const t=shopWall(now),out=[];
+ for(let day=0;day<4&&out.length<16;day++){const d=new Date(Date.UTC(t.year,t.month-1,t.day+day));
+  for(let m=open*60;m<close*60;m+=30){const h=Math.floor(m/60),mi=m%60,value=shopInstant(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate(),h,mi);
+   if(value>min)out.push({value,label:`${['Hoy','Mañana','En 2 días','En 3 días'][day]} ${String(h).padStart(2,'0')}:${String(mi).padStart(2,'0')}`})}}return out}
 function cartSubtotal(cart,products){return Object.entries(cart).reduce((cents,[id,qty])=>cents+Math.round(products.find(p=>p.id===id).p*100)*qty,0)/100}
 const ST={new:'Recibido',prep:'En preparación',ready:'Listo',route:'En camino',done:'Entregado',cancel:'Cancelado'};
 const CATS=['Bollería','Pan dulce','Pan de mesa','Pasteles','Bebidas','Paquetes'];
@@ -57,6 +66,8 @@ const DB={
   listeners.forEach(cb=>cb());return result;
  }
 };
+// Identificador de solicitud: getRandomValues existe también sin HTTPS (randomUUID no).
+const newId=()=>[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
 async function place(order){order.expectedPrices=Object.fromEntries(Object.keys(order.cart).map(id=>[id,state.products.find(p=>p.id===id).p]));return (await DB.action('place',{order})).id}
 const brand=()=>`<a class="brand" href="index.html"><span class="brand-mark"><img src="assets/logo.jpeg" alt=""></span><span>EL HORNO<small>PANADERÍA ARTESANAL</small></span></a>`;
 const photo = product => /^p(?:[0-9]|1[0-5])$/.test(product.id)
@@ -67,8 +78,9 @@ const STAFF_MODULES={
  'admin.html':{role:'admin',profile:'admin',label:'Administración'},
  'pos.html':{role:'caja',profile:'caja',label:'Caja'},
  'repartidor.html':{role:'repartidor',profile:'repartidor1',label:'Reparto'},
+ 'checador.html':{role:'*',profile:'individual',label:'Checador'},// cualquier cuenta individual
 };
-const staffCanOpen=(role,page)=>Boolean(Object.hasOwn(STAFF_MODULES,page)&&(role==='admin'||STAFF_MODULES[page].role===role));
+const staffCanOpen=(role,page)=>Boolean(role&&Object.hasOwn(STAFF_MODULES,page)&&(role==='admin'||STAFF_MODULES[page].role==='*'||STAFF_MODULES[page].role===role));
 const staffHome=role=>Object.keys(STAFF_MODULES).find(page=>STAFF_MODULES[page].role===role);
 async function signOut(){
  try{await request('logout',{});location.replace('personal.html')}
@@ -100,12 +112,12 @@ toastRegion();
 const fieldMsg=f=>{const v=f.validity;return v.valueMissing?'Completa este campo.':f.dataset.digits&&f.value&&f.value.replace(/\D/g,'').length!==+f.dataset.digits?`Escribe ${f.dataset.digits} dígitos.`:v.tooShort?`Usa al menos ${f.minLength} caracteres.`:v.valid?'':'Revisa este dato.'};
 function fieldError(f){const box=f.closest('label')||f;let e=box.nextElementSibling;if(!e?.classList.contains('field-error')){e=document.createElement('small');e.className='field-error';e.id=(f.id||f.name||'campo')+'-error';box.after(e)}return e}
 function markField(f,msg){const e=fieldError(f);e.textContent=msg;if(msg){f.setAttribute('aria-invalid','true');f.setAttribute('aria-describedby',e.id)}else{f.removeAttribute('aria-invalid');f.removeAttribute('aria-describedby')}}
-const checkable=f=>f.willValidate&&f.matches('input:not([type=radio]):not([type=checkbox]):not([type=hidden]),select,textarea');
+const checkable=f=>f.willValidate&&!f.closest('[data-own-errors]')&&f.matches('input:not([type=radio]):not([type=checkbox]):not([type=hidden]),select,textarea');
 document.addEventListener('focusout',e=>{if(checkable(e.target)&&e.target.form)markField(e.target,fieldMsg(e.target))});
-for(const type of['focusin','input'])document.addEventListener(type,e=>{if(e.target.getAttribute?.('aria-invalid')==='true')markField(e.target,'')});
+for(const type of['focusin','input'])document.addEventListener(type,e=>{if(e.target.getAttribute?.('aria-invalid')==='true'&&!e.target.closest?.('[data-own-errors]'))markField(e.target,'')});
 document.addEventListener('invalid',e=>{const f=e.target;if(!checkable(f))return;e.preventDefault();const form=f.form;if(form&&!form._focused){form._focused=true;f.focus();setTimeout(()=>{form._focused=false})}markField(f,fieldMsg(f)||'Revisa este dato.')},true);
 // Repinta conservando el foco: se vuelve a enfocar el mismo control (por id o data-*).
-function focusKey(el){if(el.id)return'#'+CSS.escape(el.id);const e=Object.entries(el.dataset);return e.length?e.map(([k,v])=>`[data-${k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}="${CSS.escape(v)}"]`).join(''):null}
+function focusKey(el){if(el.id)return'#'+CSS.escape(el.id);const e=Object.entries(el.dataset);return e.length?e.map(([k,v])=>`[data-${k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}="${CSS.escape(v)}"]`).join(''):el.name?`[name="${CSS.escape(el.name)}"]`:null}
 function rerender(root,paint){const a=document.activeElement,key=a&&root.contains(a)&&a!==root?focusKey(a):null;paint();if(key)root.querySelector(key)?.focus({preventScroll:true})}
 // Confirmación propia (sustituye confirm()). Devuelve el motivo escrito ('' si no se pidió) o null si se cancela.
 function ask({title,text,confirm='Confirmar',reason=''}){return new Promise(resolve=>{

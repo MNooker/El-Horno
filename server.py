@@ -4,695 +4,29 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
+import core
 import hmac
 import json
 import os
-import re
-import secrets
 import sqlite3
-import threading
-import time
 import traceback
-from datetime import date, datetime
-from decimal import Decimal
+from collections.abc import Callable
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from typing import Any, NotRequired, TypedDict, TypeVar
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from attendance import attendance_action, attendance_day, attendance_status, attendance_target
+from cash import cash_action, cash_view
+from core import CREDENTIALS, Forbidden, Invalid, KEYS, LOCK, PROFILES, ROLES, ROOT, TooMany, connect, digits, require, text
+from database import initialize, read, write
+from orders import action, view_for
+from prepayroll import prepayroll_action, prepayroll_view
 from public_contact import ContactError, publish_contact, read_contact
+from sessions import SESSION_SECONDS, check_limit, close_session, forgive, open_session, session_actor, session_role, session_who, strike
+from staff import password_digest, staff_action, staff_records
 
-os.environ["TZ"] = "America/Chihuahua"
-if hasattr(time, "tzset"):
-    time.tzset()
 
-ROOT = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("HORNO_DATA_DIR", str(ROOT / "data")))
-DATA.mkdir(parents=True, exist_ok=True)
-os.chmod(DATA, 0o700)
-DB = DATA / "elhorno.sqlite3"
-KEYS = DATA / "accesos.json"
-ROLES = ("admin", "caja", "repartidor")
-DRIVERS = tuple(f"Repartidor {i}" for i in range(1, 6))
-# Un perfil por persona: cada repartidor tiene su propia clave y solo ve/mueve sus entregas.
-PROFILES: dict[str, tuple[str, str | None]] = {
-    "admin": ("admin", None),
-    "caja": ("caja", None),
-    **{f"repartidor{i}": ("repartidor", d) for i, d in enumerate(DRIVERS, 1)},
-}
-
-
-def load_credentials() -> dict[str, str]:
-    stored: dict[str, str] = json.loads(KEYS.read_text()) if KEYS.exists() else {}
-    if "repartidor" in stored:  # migración: la clave única anterior pasa a Repartidor 1
-        stored.setdefault("repartidor1", stored.pop("repartidor"))
-    missing = [p for p in PROFILES if p not in stored]
-    for profile in missing:
-        stored[profile] = secrets.token_urlsafe(12)
-    if missing or not KEYS.exists():
-        KEYS.write_text(json.dumps(stored, indent=2))
-        KEYS.chmod(0o600)
-    return {p: stored[p] for p in PROFILES}
-
-
-CREDENTIALS: dict[str, str] = load_credentials()
-
-CATEGORIES = ("Bollería", "Pan dulce", "Pan de mesa", "Pasteles", "Bebidas", "Paquetes")
-ACTIVE = ("new", "prep", "ready", "route")
-MAX_ACTIVE_PER_PHONE = 3  # pedidos en curso por teléfono
-MAX_ONLINE_PIECES = 60  # piezas por pedido web
-EXPIRE_AFTER_MS = 30 * 60 * 1000  # un pedido "new" se anula 30 min tras su horario
-SESSION_SECONDS = 12 * 3600
-
-LOCK = threading.RLock()  # serializa lecturas y escrituras de SQLite
-
-
-class Product(TypedDict):
-    id: str
-    n: str
-    c: str
-    p: float
-    s: int
-    l: int  # noqa: E741 (nombre heredado del contrato JSON)
-    e: str
-    d: str
-    i: str
-    a: str
-    w: str
-
-
-class Site(TypedDict):
-    hero: str
-    sub: str
-    promo: str
-    addr: str
-    phone: str
-    wa: str
-    ig: str
-    open: int
-    close: int
-    fee: float
-    freeFrom: float
-    driverPay: float
-
-
-class Order(TypedDict):
-    id: str
-    type: str
-    status: str
-    name: str
-    phone: str
-    addr: str
-    slot: str
-    pay: str
-    note: str
-    items: list[dict[str, Any]]
-    sub: float
-    fee: float
-    total: float
-    at: int
-    requestId: NotRequired[str]
-    scheduledAt: NotRequired[float]
-    paid: NotRequired[bool]
-    paymentStatus: NotRequired[str]
-    completedAt: NotRequired[int]
-    driver: NotRequired[str]
-    driverPay: NotRequired[float]
-    picked: NotRequired[bool]
-    demo: NotRequired[bool]
-    expired: NotRequired[bool]
-    cancelReason: NotRequired[str]
-    log: NotRequired[list[dict[str, Any]]]
-
-
-class State(TypedDict):
-    seq: int
-    rev: int
-    site: Site
-    products: list[Product]
-    orders: list[Order]
-
-
-class Invalid(Exception):
-    """Dato o permiso inválido; su mensaje es seguro de mostrar al cliente."""
-
-
-class TooMany(Invalid):
-    """Límite de intentos superado (HTTP 429)."""
-
-
-# --------------------------------------------------------------------------- #
-# Límite de intentos y sesiones (compartidos entre hilos, siempre bajo lock)
-# --------------------------------------------------------------------------- #
-_HITS: dict[str, list[float]] = {}
-SESSIONS: dict[str, dict[str, Any]] = {}
-_GUARD = threading.Lock()
-
-
-def check_limit(key: str, limit: int, window: int) -> None:
-    """Lanza TooMany si `key` ya acumuló `limit` golpes en los últimos `window` s."""
-    now = time.time()
-    with _GUARD:
-        hits = [t for t in _HITS.get(key, ()) if t > now - window]
-        _HITS[key] = hits
-        if len(hits) >= limit:
-            raise TooMany("Demasiados intentos. Espera unos minutos e inténtalo de nuevo.")
-
-
-def strike(*keys: str) -> None:
-    now = time.time()
-    with _GUARD:
-        for key in keys:
-            _HITS.setdefault(key, []).append(now)
-        if len(_HITS) > 2000:  # purga claves sin actividad reciente
-            for stale in [k for k, v in _HITS.items() if not v or v[-1] < now - 3600]:
-                del _HITS[stale]
-
-
-def forgive(key: str) -> None:
-    with _GUARD:
-        _HITS.pop(key, None)
-
-
-def open_session(profile: str, employee_role: str | None = None) -> str:
-    token, now = secrets.token_urlsafe(32), time.time()
-    with _GUARD:
-        for old in [t for t, s in SESSIONS.items() if s["expires"] <= now]:
-            del SESSIONS[old]
-        role, driver = PROFILES[profile] if employee_role is None else (
-            employee_role, profile if employee_role == "repartidor" else None
-        )
-        SESSIONS[token] = {"role": role, "driver": driver, "employee": profile if employee_role else None,
-                           "expires": now + SESSION_SECONDS}
-    return token
-
-
-def session_who(token: str | None) -> tuple[str | None, str | None]:
-    with _GUARD:
-        session = SESSIONS.get(token or "")
-    if not session or session["expires"] <= time.time():
-        return None, None
-    if employee := session["employee"]:
-        with connect() as db:
-            if not db.execute("SELECT 1 FROM employees WHERE username=? AND active=1", (employee,)).fetchone():
-                return None, None
-    return session["role"], session["driver"]
-
-
-def session_role(token: str | None) -> str | None:
-    return session_who(token)[0]
-
-
-def close_session(token: str | None) -> None:
-    with _GUARD:
-        SESSIONS.pop(token or "", None)
-
-
-# --------------------------------------------------------------------------- #
-# Base de datos
-# --------------------------------------------------------------------------- #
-class ClosingConnection(sqlite3.Connection):
-    def __exit__(self, *args: Any) -> Any:
-        try:
-            return super().__exit__(*args)
-        finally:
-            self.close()
-
-
-def connect() -> sqlite3.Connection:
-    db = sqlite3.connect(DB, timeout=15, factory=ClosingConnection)
-    db.execute("PRAGMA foreign_keys=ON")
-    return db
-
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS products (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, rev INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS employees (
-    id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, username TEXT UNIQUE,
-    salt BLOB, password_hash BLOB, active INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE IF NOT EXISTS shifts (
-    id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id),
-    starts TEXT NOT NULL, ends TEXT NOT NULL, CHECK(starts < ends)
-);
-CREATE TABLE IF NOT EXISTS payroll (
-    id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id),
-    starts TEXT NOT NULL, ends TEXT NOT NULL, gross_cents INTEGER NOT NULL,
-    deductions_cents INTEGER NOT NULL, paid_at TEXT,
-    CHECK(starts <= ends), CHECK(gross_cents > 0 AND deductions_cents BETWEEN 0 AND gross_cents),
-    UNIQUE(employee_id, starts, ends)
-);
-"""
-
-
-def initialize() -> None:
-    with connect() as db:
-        db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
-        if not db.execute("SELECT 1 FROM meta").fetchone():
-            seed = json.loads((ROOT / "seed.json").read_text())
-            # Los pedidos de ejemplo se identifican claramente y reservan sus piezas.
-            for o in seed["orders"]:
-                o["demo"] = True
-                for item in o["items"]:
-                    next(p for p in seed["products"] if p["id"] == item["id"])["s"] -= item["q"]
-            db.execute("INSERT INTO meta VALUES(1,?,0)", (seed["seq"],))
-            db.execute("INSERT INTO settings VALUES(1,?)", (json.dumps(seed["site"]),))
-            db.executemany(
-                "INSERT INTO products VALUES(?,?)",
-                [(p["id"], json.dumps(p)) for p in seed["products"]],
-            )
-            db.executemany(
-                "INSERT INTO orders VALUES(?,?)",
-                [(o["id"], json.dumps(o)) for o in seed["orders"]],
-            )
-    DB.chmod(0o600)
-
-
-def read(db: sqlite3.Connection) -> State:
-    seq, rev = db.execute("SELECT seq,rev FROM meta WHERE id=1").fetchone()
-    orders = [json.loads(x[0]) for x in db.execute("SELECT payload FROM orders")]
-    return State(
-        seq=seq,
-        rev=rev,
-        site=json.loads(db.execute("SELECT payload FROM settings").fetchone()[0]),
-        products=[json.loads(x[0]) for x in db.execute("SELECT payload FROM products")],
-        orders=sorted(orders, key=lambda o: o["at"], reverse=True),
-    )
-
-
-def write(db: sqlite3.Connection, s: State) -> None:
-    db.execute("UPDATE meta SET seq=?,rev=rev+1 WHERE id=1", (s["seq"],))
-    db.execute("UPDATE settings SET payload=? WHERE id=1", (json.dumps(s["site"]),))
-    for table in ("products", "orders"):
-        db.executemany(
-            f"INSERT INTO {table} VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
-            [(x["id"], json.dumps(x, ensure_ascii=False)) for x in s[table]],  # type: ignore[literal-required]
-        )
-
-
-# --------------------------------------------------------------------------- #
-# Validación
-# --------------------------------------------------------------------------- #
-def require(condition: object, message: str) -> None:
-    if not condition:
-        raise Invalid(message)
-
-
-def integer(v: object, lo: int = 0, hi: int = 100000) -> int:
-    require(isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi, "Cantidad inválida.")
-    return v  # type: ignore[return-value]
-
-
-def money(v: object) -> Decimal:
-    require(isinstance(v, (int, float)) and not isinstance(v, bool), "Importe inválido.")
-    amount = Decimal(str(v))
-    require(amount.is_finite() and 0 <= amount <= 100000, "Importe inválido.")
-    require(amount == amount.quantize(Decimal("0.01")), "Importe inválido.")
-    return amount
-
-
-def json_money(amount: Decimal) -> float:
-    """Conservar números JSON heredados; convertir solo al guardar/responder."""
-    return float(amount)
-
-
-def text(v: object, n: int = 250) -> str:
-    return str(v or "").strip()[:n]
-
-
-def digits(v: object) -> str:
-    return "".join(c for c in str(v or "") if c.isdigit())
-
-
-def password_digest(password: str, salt: bytes) -> bytes:
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
-
-
-def staff_records(db: sqlite3.Connection) -> dict[str, Any]:
-    db.row_factory = sqlite3.Row
-    return {
-        "employees": [dict(row) for row in db.execute(
-            "SELECT id,name,role,username,active FROM employees ORDER BY active DESC,name,id"
-        )],
-        "shifts": [dict(row) for row in db.execute(
-            "SELECT id,employee_id,starts,ends FROM shifts ORDER BY starts DESC,id DESC"
-        )],
-        "payroll": [dict(row) for row in db.execute(
-            "SELECT id,employee_id,starts,ends,gross_cents,deductions_cents,paid_at "
-            "FROM payroll ORDER BY ends DESC,id DESC"
-        )],
-    }
-
-
-def staff_date(value: object, timed: bool) -> str:
-    raw = text(value, 25)
-    pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
-    if timed:
-        pattern += r"T[0-9]{2}:[0-9]{2}"
-    require(re.fullmatch(pattern, raw), "Escribe una fecha y hora válidas." if timed else "Escribe una fecha válida.")
-    try:
-        return datetime.fromisoformat(raw).isoformat(timespec="minutes") if timed else date.fromisoformat(raw).isoformat()
-    except ValueError as error:
-        raise Invalid("La fecha u hora no existe.") from error
-
-
-def staff_action(db: sqlite3.Connection, data: dict[str, Any]) -> None:
-    op = data.get("action")
-    if op == "hire":
-        name, role = text(data.get("name"), 100), data.get("role")
-        require(name and role in (*ROLES, "produccion"), "Escribe el nombre y elige un puesto válido.")
-        username = salt = digest = None
-        if role != "produccion":
-            username = text(data.get("username"), 60).lower()
-            require(re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,31}", username), "Usa de 3 a 32 letras sin acentos, números, puntos o guiones para el usuario.")
-            require(username not in PROFILES and not db.execute(
-                "SELECT 1 FROM employees WHERE username=?", (username,)
-            ).fetchone(), "Ese usuario ya existe.")
-            password = data.get("password")
-            require(isinstance(password, str) and 12 <= len(password) <= 128, "La clave debe tener de 12 a 128 caracteres.")
-            salt = secrets.token_bytes(16)
-            digest = password_digest(password, salt)
-        db.execute("INSERT INTO employees(name,role,username,salt,password_hash) VALUES(?,?,?,?,?)",
-                   (name, role, username, salt, digest))
-        return
-    if op == "pay":
-        result = db.execute("UPDATE payroll SET paid_at=? WHERE id=? AND paid_at IS NULL",
-                            (datetime.now().isoformat(timespec="seconds"), integer(data.get("id"), 1, 2**53 - 1)))
-        require(result.rowcount, "Ese pago no existe o ya está registrado.")
-        return
-
-    employee = integer(data.get("employee"), 1, 2**53 - 1)
-    record = db.execute("SELECT username,active FROM employees WHERE id=?", (employee,)).fetchone()
-    require(record, "Empleado no encontrado.")
-    if op == "deactivate":
-        username = record[0]
-        require(not username or not any(
-            order.get("driver") == username and order["status"] == "route" for order in read(db)["orders"]
-        ), "Completa la entrega en curso antes de dar de baja al repartidor.")
-        db.execute("UPDATE employees SET active=0 WHERE id=?", (employee,))
-        return
-    if op == "shift":
-        require(record[1], "El empleado está dado de baja.")
-        starts, ends = staff_date(data.get("starts"), True), staff_date(data.get("ends"), True)
-        require(starts < ends, "La salida debe ser posterior a la entrada.")
-        require(not db.execute(
-            "SELECT 1 FROM shifts WHERE employee_id=? AND starts<? AND ends>?", (employee, ends, starts)
-        ).fetchone(), "El empleado ya tiene un turno en ese horario.")
-        db.execute("INSERT INTO shifts(employee_id,starts,ends) VALUES(?,?,?)", (employee, starts, ends))
-        return
-    if op == "payroll":
-        starts, ends = staff_date(data.get("starts"), False), staff_date(data.get("ends"), False)
-        require(starts <= ends, "El fin del periodo debe ser igual o posterior al inicio.")
-        gross, deductions = money(data.get("gross")), money(data.get("deductions"))
-        require(0 < gross and deductions <= gross, "Captura un bruto positivo y deducciones que no lo superen.")
-        require(not db.execute(
-            "SELECT 1 FROM payroll WHERE employee_id=? AND starts<=? AND ends>=?", (employee, ends, starts)
-        ).fetchone(), "Ya existe una nómina para ese empleado en ese periodo.")
-        db.execute("INSERT INTO payroll(employee_id,starts,ends,gross_cents,deductions_cents) VALUES(?,?,?,?,?)",
-                   (employee, starts, ends, int(gross * 100), int(deductions * 100)))
-        return
-    raise Invalid("Operación de personal desconocida.")
-
-
-T = TypeVar("T", bound=dict)
-
-
-def find(xs: list[T], id: object) -> T:
-    x = next((x for x in xs if x["id"] == id), None)
-    require(x is not None, "Registro no encontrado.")
-    return x
-
-
-def now_ms() -> int:
-    return int(time.time() * 1000)
-
-
-# --------------------------------------------------------------------------- #
-# Reglas de negocio
-# --------------------------------------------------------------------------- #
-def audit(o: Order, role: str | None, op: str) -> None:
-    """Registro de quién hizo qué en cada cambio de un pedido."""
-    o.setdefault("log", []).append({"at": now_ms(), "by": role or "cliente", "op": op})
-
-
-def restock(s: State, o: Order) -> None:
-    for x in o["items"]:
-        find(s["products"], x["id"])["s"] += x["q"]
-
-
-def expire_stale(s: State) -> None:
-    """Anula pedidos web sin atender 30 min después de su horario y devuelve las piezas."""
-    limit = now_ms() - EXPIRE_AFTER_MS
-    for o in s["orders"]:
-        if o["status"] == "new" and o["type"] != "pos" and not o.get("demo"):
-            if (o.get("scheduledAt") or o["at"]) < limit:
-                restock(s, o)
-                o["status"], o["expired"] = "cancel", True
-                audit(o, "sistema", "expire")
-
-
-def place_order(s: State, a: dict[str, Any], role: str | None) -> dict[str, Any]:
-    o = a.get("order", {})
-    require(isinstance(o, dict), "Pedido inválido.")
-    typ = o.get("type")
-    require(typ in ("pos", "pickup", "delivery"), "Tipo de pedido inválido.")
-    require(typ != "pos" or role in ("admin", "caja"), "Acceso de caja requerido.")
-    token = text(o.get("requestId"), 80)
-    if token:
-        previous = next((x for x in s["orders"] if x.get("requestId") == token), None)
-        if previous:
-            return {"id": previous["id"], "total": previous["total"]}
-    cart = o.get("cart")
-    require(isinstance(cart, dict) and 0 < len(cart) <= 100, "Agrega productos a tu pedido.")
-    expected = o.get("expectedPrices")
-    require(typ == "pos" or isinstance(expected, dict), "Actualiza la pantalla para ver los precios vigentes.")
-    items: list[dict[str, Any]] = []
-    for pid, qty in cart.items():
-        p = find(s["products"], pid)
-        if isinstance(expected, dict):
-            require(expected.get(pid) == p["p"], "Cambió el precio de " + p["n"] + ". Revisa tu pedido.")
-        integer(qty, 1, 10000)
-        require(p["s"] >= qty, "No hay suficientes piezas de " + p["n"])
-        require(typ != "pos" or not p["l"], "Este producto requiere un pedido anticipado desde la web.")
-        items.append(dict(id=pid, n=p["n"], p=p["p"], q=qty))
-    require(
-        typ == "pos" or sum(x["q"] for x in items) <= MAX_ONLINE_PIECES,
-        f"Un pedido web admite hasta {MAX_ONLINE_PIECES} piezas. Para más, llámanos.",
-    )
-    sub = sum((money(x["p"]) * x["q"] for x in items), Decimal("0.00"))
-    site = s["site"]
-    fee = money(site["fee"]) if typ == "delivery" and sub < money(site["freeFrom"]) else Decimal("0.00")
-    total = sub + fee
-    pay = o.get("pay")
-    allowed_payments = ("cash", "card") if typ == "pos" else ("cash", "transfer")
-    require(pay in allowed_payments, "Medio de pago inválido.")
-    name, phone, addr = text(o.get("name"), 60), digits(o.get("phone")), text(o.get("addr"), 150)
-    if typ != "pos":
-        require(len(name) >= 2, "Escribe el nombre del cliente.")
-        require(len(phone) == 10, "Escribe un teléfono de 10 dígitos.")
-        require(typ != "delivery" or len(addr) >= 8, "Escribe una dirección completa.")
-        busy = sum(1 for x in s["orders"] if x["phone"] == phone and x["status"] in ACTIVE and not x.get("demo"))
-        require(busy < MAX_ACTIVE_PER_PHONE, "Ya tienes pedidos en curso con este teléfono. Espera a que se completen.")
-        at = o.get("scheduledAt")
-        require(isinstance(at, (int, float)) and at == at, "Selecciona un horario válido.")
-        lead = max(find(s["products"], x["id"])["l"] for x in items)
-        require(
-            at >= time.time() * 1000 + max(lead * 3600000, 40 * 60000),
-            "El horario no cumple la anticipación del pedido.",
-        )
-        require(at < time.time() * 1000 + 5 * 86400000, "Elige un horario de los próximos cuatro días.")
-        tm = time.localtime(at / 1000)
-        require(
-            site["open"] <= tm.tm_hour < site["close"] and tm.tm_min in (0, 30), "El horario está fuera de atención."
-        )
-    elif pay == "cash":
-        require(money(o.get("received", 0)) >= total, "El efectivo no cubre el total.")
-    s["seq"] += 1
-    oid, now = f"EH-{s['seq']}", now_ms()
-    order: Order = dict(  # type: ignore[assignment]
-        requestId=token,
-        id=oid,
-        type=typ,
-        status="done" if typ == "pos" else "new",
-        name=name or "Mostrador",
-        phone=phone,
-        addr=addr,
-        slot=text(o.get("slot"), 100),
-        scheduledAt=o.get("scheduledAt"),
-        pay=pay,
-        note=text(o.get("note"), 200),
-        items=items,
-        sub=json_money(sub),
-        fee=json_money(fee),
-        total=json_money(total),
-        at=now,
-        paid=typ == "pos",
-        paymentStatus="pagado" if typ == "pos" else "pendiente",
-    )
-    if typ == "pos":
-        order["completedAt"] = now
-    audit(order, role, "place")
-    for x in items:
-        find(s["products"], x["id"])["s"] -= x["q"]
-    s["orders"].insert(0, order)
-    return {"id": oid, "total": order["total"]}
-
-
-def order_action(s: State, a: dict[str, Any], role: str, op: str, driver: str | None = None) -> dict[str, Any]:
-    o = find(s["orders"], a.get("id"))
-    if "expectedStatus" in a:
-        require(a["expectedStatus"] == o["status"], "El pedido ya cambió de estado. Actualiza la pantalla.")
-    if op in ("progress", "cancel", "assign"):
-        require(role in ("admin", "caja"), "Acceso de caja requerido.")
-    else:
-        require(role in ("admin", "repartidor"), "Acceso de repartidor requerido.")
-        if role == "repartidor" and op in ("pickup", "deliver"):
-            require(o.get("driver") == driver, "Esta entrega es de otro repartidor.")
-    if op == "progress":
-        following = {"new": "prep", "prep": "ready"}
-        if o["status"] == "ready" and o["type"] == "pickup":
-            require(a.get("confirmPayment") is True, "Confirma el cobro antes de entregar.")
-            o["status"], o["paid"], o["completedAt"] = "done", True, now_ms()
-            o["paymentStatus"] = "pagado"
-        else:
-            require(o["status"] in following, "El pedido ya cambió de estado.")
-            o["status"] = following[o["status"]]
-    elif op == "cancel":
-        require(role == "admin", "Acceso de administrador requerido para anular.")
-        require(o["status"] in ("new", "prep", "ready"), "Este pedido ya no se puede cancelar.")
-        restock(s, o)
-        o["status"] = "cancel"
-        o["cancelReason"] = text(a.get("reason"), 200)
-    elif op in ("assign", "accept"):
-        who = driver if role == "repartidor" else a.get("driver", DRIVERS[0])
-        require(bool(who) and (role == "repartidor" or who in DRIVERS), "Repartidor no válido.")
-        require(
-            o["type"] == "delivery" and o["status"] == "ready" and not o.get("driver"), "Este pedido ya fue asignado."
-        )
-        require(
-            not any(x.get("driver") == who and x["status"] == "route" for x in s["orders"]),
-            "El repartidor ya tiene una entrega en curso.",
-        )
-        o["driver"], o["status"], o["driverPay"] = who, "route", s["site"]["driverPay"]
-    elif op == "pickup":
-        require(o["status"] == "route" and not o.get("picked"), "El pedido ya cambió de estado.")
-        o["picked"] = True
-    else:  # deliver
-        require(o["status"] == "route" and o.get("picked"), "Recoge primero el pedido en tienda.")
-        require(a.get("confirmPayment") is True, "Confirma el cobro antes de entregar.")
-        o["status"], o["paid"], o["completedAt"] = "done", True, now_ms()
-        o["paymentStatus"] = "pagado"
-    audit(o, role, op)
-    return {"id": o["id"]}
-
-
-def admin_action(s: State, a: dict[str, Any], op: str) -> dict[str, Any]:
-    if op == "stock":
-        p = find(s["products"], a.get("id"))
-        delta = integer(a.get("delta"), -10000, 10000)
-        require(p["s"] + delta >= 0, "La existencia no puede ser negativa.")
-        p["s"] += delta
-    elif op == "price":
-        p = find(s["products"], a.get("id"))
-        v = money(a.get("value"))
-        require(v > 0, "El precio debe ser mayor a cero.")
-        p["p"] = json_money(v)
-    elif op == "product":
-        raw = a.get("product", {})
-        require(isinstance(raw, dict), "Producto inválido.")
-        require(len(text(raw.get("n"), 100)) >= 2, "Escribe el nombre del producto.")
-        price = money(raw.get("p"))
-        require(price > 0, "El precio debe ser mayor a cero.")
-        stock, lead = integer(raw.get("s")), integer(raw.get("l", 0), 0, 72)
-        require(raw.get("c") in CATEGORIES, "Categoría inválida.")
-        product: dict[str, Any] = {k: text(raw.get(k)) for k in ("n", "c", "e", "d", "i", "a", "w")}
-        product |= {"p": json_money(price), "s": stock, "l": lead, "id": "p" + secrets.token_hex(6)}
-        s["products"].append(product)  # type: ignore[arg-type]
-    elif op == "site":
-        k, v = a.get("key"), a.get("value")
-        require(k in s["site"], "Campo inválido.")
-        if k in ("fee", "freeFrom", "driverPay"):
-            money(v)
-        elif k in ("open", "close"):
-            integer(v, 0, 23)
-            new = s["site"] | {k: v}
-            require(new["open"] < new["close"], "La apertura debe ser anterior al cierre.")
-        else:
-            v = text(v)
-            require(bool(v), "El campo no puede estar vacío.")
-        s["site"][k] = v  # type: ignore[literal-required]
-    else:
-        raise Invalid("Acción desconocida.")
-    return {"ok": True}
-
-
-def action(s: State, a: dict[str, Any], role: str | None, driver: str | None = None) -> dict[str, Any]:
-    op = a.get("action")
-    require(op == "place" or role in ROLES, "Inicia sesión para continuar.")
-    if role == "repartidor":
-        driver = driver or DRIVERS[0]
-    expire_stale(s)
-    if op == "place":
-        return place_order(s, a, role)
-    if op in ("progress", "cancel", "assign", "accept", "pickup", "deliver"):
-        return order_action(s, a, role, op, driver)  # type: ignore[arg-type]
-    require(role == "admin", "Acceso de administrador requerido.")
-    return admin_action(s, a, op)  # type: ignore[arg-type]
-
-
-# --------------------------------------------------------------------------- #
-# Vistas por rol: cada perfil recibe solo lo que necesita para su trabajo
-# --------------------------------------------------------------------------- #
-def approx_address(addr: str) -> str:
-    """Calle o colonia sin número ni referencias: suficiente para decidir si aceptar."""
-    return re.split(r"[,#]|\s\d", addr)[0].strip()
-
-
-def courier_view(orders: list[Order], me: str) -> tuple[list[dict[str, Any]], int]:
-    visible: list[dict[str, Any]] = []
-    waiting = 0
-    for o in orders:
-        if o["type"] != "delivery":
-            continue
-        if o.get("driver") == me:
-            own = dict(o)
-            if o["status"] == "done":
-                own.pop("phone", None)
-                own.pop("note", None)
-            visible.append(own)
-        elif o["status"] == "ready" and not o.get("driver"):
-            offer = {k: o[k] for k in ("id", "type", "status", "slot", "pay", "total", "at", "items", "demo") if k in o}
-            offer |= {"addr": approx_address(o["addr"]), "approx": True}
-            visible.append(offer)
-        elif o["status"] in ("new", "prep"):
-            waiting += 1
-    return visible, waiting
-
-
-def view_for(s: State, role: str | None, driver: str | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {"rev": s["rev"], "role": role, "site": s["site"], "products": s["products"]}
-    if role == "admin":
-        out |= {"seq": s["seq"], "orders": s["orders"]}
-    elif role == "caja":
-        out["orders"] = [o for o in s["orders"] if o["type"] == "pos"]
-    elif role == "repartidor":
-        me = driver or DRIVERS[0]
-        out["orders"], out["waiting"] = courier_view(s["orders"], me)
-        out["me"] = me
-    else:
-        out["orders"] = []
-    return out
-
-
-# --------------------------------------------------------------------------- #
-# HTTP
-# --------------------------------------------------------------------------- #
 PAGES = frozenset(
     {
         "/",
@@ -701,6 +35,7 @@ PAGES = frozenset(
         "/pos.html",
         "/admin.html",
         "/repartidor.html",
+        "/checador.html",
         "/app.css",
         "/premium.css",
         "/ux.css",
@@ -713,8 +48,15 @@ STAFF_MODULES = {
     "/admin.html": "admin",
     "/pos.html": "caja",
     "/repartidor.html": "repartidor",
+    "/checador.html": "*",  # cualquier cuenta individual
 }
 STAFF_PAGES = {*STAFF_MODULES, "/personal.html"}
+
+
+def may_open(path: str, role: str | None) -> bool:
+    return role == "admin" or (role in ROLES and STAFF_MODULES[path] in ("*", role))
+
+
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
     "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "
@@ -743,6 +85,41 @@ def cache_policy(path: str) -> str:
     ):
         return "public, max-age=604800"
     return "no-cache"  # revalida con Last-Modified: cambios de código visibles al instante
+
+
+def read_cash(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    asked: dict[str, Any] = {}
+    try:
+        if "closing" in query:
+            asked["closing"] = int(query["closing"][0])
+        if "float" in query:
+            asked["float"] = float(query["float"][0])
+    except ValueError as error:
+        raise Invalid("Consulta de caja inválida.") from error
+    return cash_view(db, asked, actor)
+
+
+def read_prepayroll(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    if actor["role"] != "admin":
+        raise Forbidden("Acceso reservado para Administración.")
+    asked: dict[str, Any] = {k: v[0] for k, v in query.items()}
+    asked["employee"] = int(asked["employee"]) if asked.get("employee", "").isdigit() else None
+    return prepayroll_view(db, asked)
+
+
+def read_attendance_day(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    if actor["role"] != "admin":
+        raise Forbidden("Acceso reservado para Administración.")
+    return attendance_day(db, query.get("date", [None])[0])
+
+
+def read_attendance(db: sqlite3.Connection, query: dict[str, list[str]], actor: dict[str, Any]) -> dict[str, Any]:
+    wanted = query.get("employee", [None])[0]
+    try:
+        wanted = int(wanted) if wanted is not None else None
+    except ValueError as error:
+        raise Invalid("Empleado inválido.") from error
+    return attendance_status(db, attendance_target(db, {"employee": wanted}, actor))
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -814,32 +191,63 @@ class Handler(SimpleHTTPRequestHandler):
         return body
 
     # -- GET / HEAD ---------------------------------------------------------- #
+    def read_as_actor(self, url: Any, reader: Callable[[sqlite3.Connection, dict[str, list[str]], dict[str, Any]], dict[str, Any]]) -> None:
+        """Lectura con sesión: 401 sin sesión, 403 sin permiso, 400 si la consulta es inválida."""
+        actor = session_actor(self.token())
+        if not actor:
+            return self.response({"error": "Tu sesión venció. Inicia sesión de nuevo."}, 401)
+        try:
+            with LOCK, connect() as db:  # espera a que termine una escritura en curso
+                return self.response(reader(db, parse_qs(url.query), actor))
+        except Forbidden as error:
+            return self.response({"error": str(error)}, 403)
+        except Invalid as error:
+            return self.response({"error": str(error)}, 400)
+
+    def get_state(self, url: Any) -> None:
+        with LOCK, connect() as db:
+            s = read(db)
+        role = self.role()
+        since = parse_qs(url.query).get("since", [None])[0]
+        if since == str(s["rev"]):  # nada cambió: respuesta mínima
+            return self.response({"rev": s["rev"], "role": role, "unchanged": True})
+        return self.response(view_for(s, role, self.who()[1]))
+
+    def get_staff(self, url: Any) -> None:
+        if self.role() != "admin":
+            return self.response({"error": "Acceso reservado para Administración."}, 403)
+        with connect() as db:
+            return self.response(staff_records(db))
+
+    def get_public_contact(self, url: Any) -> None:
+        if self.role() != "admin":
+            return self.response({"error": "Acceso reservado para Administración."}, 403)
+        try:
+            return self.response(read_contact())
+        except ContactError as error:
+            return self.response({"error": str(error)}, 400)
+
+    def get_attendance(self, url: Any) -> None:
+        return self.read_as_actor(url, read_attendance)
+
+    def get_attendance_day(self, url: Any) -> None:
+        return self.read_as_actor(url, read_attendance_day)
+
+    def get_prepayroll(self, url: Any) -> None:
+        return self.read_as_actor(url, read_prepayroll)
+
+    def get_cash(self, url: Any) -> None:
+        return self.read_as_actor(url, read_cash)
+
     def serve(self, head: bool) -> None:
         url = urlparse(self.path)
-        if url.path == "/api/state":
-            with LOCK, connect() as db:
-                s = read(db)
-            role = self.role()
-            since = parse_qs(url.query).get("since", [None])[0]
-            if since == str(s["rev"]):  # nada cambió: respuesta mínima
-                return self.response({"rev": s["rev"], "role": role, "unchanged": True})
-            return self.response(view_for(s, role, self.who()[1]))
-        if url.path == "/api/staff":
-            if self.role() != "admin":
-                return self.response({"error": "Acceso reservado para Administración."}, 403)
-            with connect() as db:
-                return self.response(staff_records(db))
-        if url.path == "/api/public-contact":
-            if self.role() != "admin":
-                return self.response({"error": "Acceso reservado para Administración."}, 403)
-            try:
-                return self.response(read_contact())
-            except ContactError as error:
-                return self.response({"error": str(error)}, 400)
+        handler = GET_ROUTES.get(url.path)
+        if handler:
+            return handler(self, url)
         if url.path.startswith("/api/") or not static_ok(url.path):
             return self.response({"error": "No encontrado."}, 404)
         path = unquote(url.path)
-        if path in STAFF_MODULES and self.role() not in ("admin", STAFF_MODULES[path]):
+        if path in STAFF_MODULES and not may_open(path, self.role()):
             self.send_response(303)
             self.send_header("Location", f"/personal.html?modulo={path.removeprefix('/')}")
             self.send_header("Content-Length", "0")
@@ -865,6 +273,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.route(urlparse(self.path).path, self.read_json())
         except TooMany as e:
             return self.response({"error": str(e)}, 429)
+        except Forbidden as e:
+            return self.response({"error": str(e)}, 403)
         except Invalid as e:
             return self.response({"error": str(e)}, 400)
         except (KeyError, TypeError, ValueError):
@@ -876,63 +286,93 @@ class Handler(SimpleHTTPRequestHandler):
             return self.response({"error": "No se pudo guardar. Inténtalo de nuevo en un momento."}, 500)
 
     def route(self, path: str, a: dict[str, Any]) -> None:
+        handler = POST_ROUTES.get(path)
+        require(handler, "Ruta no encontrada.")
+        return handler(self, a)
+
+    def post_login(self, a: dict[str, Any]) -> None:
         ip = self.client_ip()
-        if path == "/api/login":
-            check_limit(f"login:{ip}", 12, 300)
-            profile = text(a.get("role"), 60).lower()
-            password = a.get("password")
-            require(isinstance(password, str) and len(password) <= 128, "Clave incorrecta.")
-            check_limit(f"login-role:{profile}", 40, 300)
-            employee_role = None
-            if profile in CREDENTIALS:
-                valid = hmac.compare_digest(password.encode(), CREDENTIALS[profile].encode())
-            else:
-                with connect() as db:
-                    employee = db.execute(
-                        "SELECT role,salt,password_hash FROM employees WHERE username=? AND active=1", (profile,)
-                    ).fetchone()
-                salt = employee[1] if employee else bytes(16)
-                expected = employee[2] if employee else bytes(32)
-                valid = hmac.compare_digest(password_digest(password, salt), expected) and employee is not None
-                if valid:
-                    employee_role = employee[0]
-            if not valid:
-                strike(f"login:{ip}", f"login-role:{profile}")
-                raise Invalid("Clave incorrecta.")
-            forgive(f"login:{ip}")
-            cookie = self.session_cookie(open_session(profile, employee_role), SESSION_SECONDS)
-            return self.response({"role": employee_role or PROFILES[profile][0]}, cookie=cookie)
-        if path == "/api/logout":
-            close_session(self.token())
-            return self.response({"ok": True}, cookie=self.session_cookie("", 0))
-        if path == "/api/track":
-            folio = text(a.get("id")).upper()
-            check_limit(f"track:{ip}", 40, 300)
-            check_limit(f"track-folio:{folio}", 20, 300)
-            strike(f"track:{ip}", f"track-folio:{folio}")
-            with LOCK, connect() as db:
-                s = read(db)
-            o = next((o for o in s["orders"] if o["id"] == folio and o["phone"] == digits(a.get("phone"))), None)
-            require(o is not None, "No encontramos un pedido con ese folio y teléfono.")
-            return self.response({k: o.get(k) for k in ("id", "status", "slot", "total", "type", "picked")})
-        if path == "/api/public-contact":
+        check_limit(f"login:{ip}", 12, 300)
+        profile = text(a.get("role"), 60).lower()
+        password = a.get("password")
+        require(isinstance(password, str) and len(password) <= 128, "Clave incorrecta.")
+        check_limit(f"login-role:{profile}", 40, 300)
+        employee_role = None
+        if profile in CREDENTIALS:
+            valid = hmac.compare_digest(password.encode(), CREDENTIALS[profile].encode())
+        else:
+            with connect() as db:
+                employee = db.execute(
+                    "SELECT role,salt,password_hash FROM employees WHERE username=? AND active=1", (profile,)
+                ).fetchone()
+            salt = employee[1] if employee else bytes(16)
+            expected = employee[2] if employee else bytes(32)
+            valid = hmac.compare_digest(password_digest(password, salt), expected) and employee is not None
+            if valid:
+                employee_role = employee[0]
+        if not valid:
+            strike(f"login:{ip}", f"login-role:{profile}")
+            raise Invalid("Clave incorrecta.")
+        forgive(f"login:{ip}")
+        cookie = self.session_cookie(open_session(profile, employee_role), SESSION_SECONDS)
+        return self.response({"role": employee_role or PROFILES[profile][0]}, cookie=cookie)
+
+    def post_logout(self, a: dict[str, Any]) -> None:
+        close_session(self.token())
+        return self.response({"ok": True}, cookie=self.session_cookie("", 0))
+
+    def post_track(self, a: dict[str, Any]) -> None:
+        ip = self.client_ip()
+        folio = text(a.get("id")).upper()
+        check_limit(f"track:{ip}", 40, 300)
+        check_limit(f"track-folio:{folio}", 20, 300)
+        strike(f"track:{ip}", f"track-folio:{folio}")
+        with LOCK, connect() as db:
+            s = read(db)
+        o = next((o for o in s["orders"] if o["id"] == folio and o["phone"] == digits(a.get("phone"))), None)
+        require(o is not None, "No encontramos un pedido con ese folio y teléfono.")
+        return self.response({k: o.get(k) for k in ("id", "status", "slot", "total", "type", "picked")})
+
+    def post_public_contact(self, a: dict[str, Any]) -> None:
+        if self.role() != "admin":
+            return self.response({"error": "Acceso reservado para Administración."}, 403)
+        try:
+            return self.response(publish_contact(a))
+        except ContactError as error:
+            return self.response({"error": str(error)}, 400)
+
+    def post_staff(self, a: dict[str, Any]) -> None:
+        with LOCK, connect() as db:
             if self.role() != "admin":
                 return self.response({"error": "Acceso reservado para Administración."}, 403)
-            try:
-                return self.response(publish_contact(a))
-            except ContactError as error:
-                return self.response({"error": str(error)}, 400)
-        if path == "/api/staff":
-            with LOCK, connect() as db:
-                if self.role() != "admin":
-                    return self.response({"error": "Acceso reservado para Administración."}, 403)
-                db.execute("BEGIN IMMEDIATE")
-                staff_action(db, a)
-                records = staff_records(db)
-            return self.response(records)
-        require(path == "/api/action", "Ruta no encontrada.")
+            db.execute("BEGIN IMMEDIATE")
+            staff_action(db, a)
+            records = staff_records(db)
+        return self.response(records)
+
+    def write_as_actor(self, a: dict[str, Any], operation: Callable[[sqlite3.Connection, dict[str, Any], dict[str, Any]], dict[str, Any]]) -> None:
+        """Escritura atómica con sesión: 401 sin sesión; la operación recibe (db, datos, quién actúa)."""
+        actor = session_actor(self.token())
+        if not actor:
+            return self.response({"error": "Tu sesión venció. Inicia sesión de nuevo."}, 401)
+        with LOCK, connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            result = operation(db, a, actor)
+        return self.response(result)
+
+    def post_attendance(self, a: dict[str, Any]) -> None:
+        return self.write_as_actor(a, attendance_action)
+
+    def post_prepayroll(self, a: dict[str, Any]) -> None:
+        return self.write_as_actor(a, prepayroll_action)
+
+    def post_cash(self, a: dict[str, Any]) -> None:
+        return self.write_as_actor(a, cash_action)
+
+    def post_action(self, a: dict[str, Any]) -> None:
         order = a.get("order")
         if a.get("action") == "place" and isinstance(order, dict) and order.get("type") != "pos":
+            ip = self.client_ip()
             check_limit(f"place:{ip}", 12, 600)
             strike(f"place:{ip}")
         with LOCK, connect() as db:
@@ -943,13 +383,36 @@ class Handler(SimpleHTTPRequestHandler):
         return self.response(result)
 
 
+# Tabla de rutas: cada endpoint de la API y la función que lo atiende. Toda ruta nueva se agrega aquí.
+GET_ROUTES = {
+    "/api/state": Handler.get_state,
+    "/api/staff": Handler.get_staff,
+    "/api/public-contact": Handler.get_public_contact,
+    "/api/attendance": Handler.get_attendance,
+    "/api/attendance/day": Handler.get_attendance_day,
+    "/api/prepayroll": Handler.get_prepayroll,
+    "/api/cash": Handler.get_cash,
+}
+POST_ROUTES = {
+    "/api/login": Handler.post_login,
+    "/api/logout": Handler.post_logout,
+    "/api/track": Handler.post_track,
+    "/api/public-contact": Handler.post_public_contact,
+    "/api/staff": Handler.post_staff,
+    "/api/attendance": Handler.post_attendance,
+    "/api/prepayroll": Handler.post_prepayroll,
+    "/api/cash": Handler.post_cash,
+    "/api/action": Handler.post_action,
+}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=int(os.environ.get("HORNO_PORT", "8000")))
     parser.add_argument("--host", default=os.environ.get("HORNO_HOST", "0.0.0.0"))
     args = parser.parse_args()
     initialize()
-    print(f"El Horno: http://localhost:{args.port} · SQLite: {DB}", flush=True)
+    print(f"El Horno: http://localhost:{args.port} · SQLite: {core.DB}", flush=True)
     print(f"Claves del personal: {KEYS} (no se sirven por HTTP)", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
