@@ -32,11 +32,11 @@ const Attendance = (() => {
       <td data-label="Movimientos">${r.events.length ? `<details><summary>${r.events.length} movimiento${r.events.length === 1 ? '' : 's'}</summary><ul class="att-events">${r.events.map(eventItem).join('')}</ul></details>` : '—'}</td></tr>`;
   }
 
-  function render() {
+  function paint() {
     const options = data.employees.map(p => `<option value="${p.id}">${esc(p.name)} · ${ROLE[p.role]} · ${STATE[p.state]}</option>`).join('');
     root.querySelector('[data-attendance-content]').innerHTML = `<div class="att">
       <form class="att-bar" data-attendance-day><label>Día<input type="date" name="date" value="${data.date}" required></label>
-        <button class="btn ghost" type="submit">Ver día</button><button class="btn ghost" type="button" data-attendance-reload>Actualizar</button></form>
+        <button class="btn ghost" type="submit" data-attendance-go>Ver día</button><button class="btn ghost" type="button" data-attendance-reload>Actualizar</button></form>
       <section aria-labelledby="att-review-title"><h2 id="att-review-title">Por revisar</h2>${data.review.length
         ? `<ul class="att-review">${data.review.map(r => `<li><b>${esc(r.employee.name)}</b><span>${r.entry ? 'entrada ' + stamp(r.entry) : 'turno ' + r.shift.starts.replace('T', ' ')}</span>${flags(r.flags)}</li>`).join('')}</ul>`
         : '<p class="muted">No hay jornadas abiertas, sin turno ni corregidas.</p>'}</section>
@@ -47,11 +47,13 @@ const Attendance = (() => {
         ? `<form class="att-capture" data-attendance-capture><label>Empleado<select name="employee" required>${options}</select></label>
           <label>Movimiento<select name="kind" required></select></label>
           <label>Hora (opcional)<input type="datetime-local" name="at"></label>
-          <button class="btn" type="submit">Registrar</button>
+          <button class="btn" type="submit" data-attendance-register>Registrar</button>
           <p class="muted">Sin hora se usa la del servidor. Escribe la hora solo para capturar una asistencia pasada o una salida olvidada (hora de Chihuahua).</p></form>`
         : '<p class="muted">Da de alta a un empleado para registrar su asistencia.</p>'}</section></div>`;
     fillKinds();
   }
+
+  const render = () => rerender(root.querySelector('[data-attendance-content]'), paint);  // conserva el foco al repintar
 
   function fillKinds() {
     const form = root.querySelector('[data-attendance-capture]');
@@ -62,9 +64,10 @@ const Attendance = (() => {
 
   async function run(work, message) {
     if (busy) return;
+    const held = root.contains(document.activeElement) ? focusKey(document.activeElement) : null;  // antes de deshabilitar: un botón deshabilitado pierde el foco
     busy = true; say('Procesando…');
     root.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    try { await work(); await load(message); }
+    try { await work(); await load(message); if (held) root.querySelector(held)?.focus({preventScroll: true}); }
     catch (error) {
       if (!NETWORK.includes(error.kind)) captureId = null;  // en fallos de red se conserva el mismo requestId
       say(error.message + (NETWORK.includes(error.kind) ? ' Revisa el día antes de reintentar.' : ''), true);
@@ -124,7 +127,8 @@ const Attendance = (() => {
     shown = visible; clearInterval(timer);
     if (!visible) return;
     if (!data && !busy) run(() => Promise.resolve(), '');
-    timer = setInterval(() => { if (!busy && !document.hidden && !root.querySelector('dialog[open]') && document.activeElement?.closest?.('form') == null) load().catch(() => {}); }, 30000);
+    timer = setInterval(() => { if (!busy && !document.hidden && !root.querySelector('dialog[open]') && document.activeElement?.closest?.('form') == null && !root.querySelector('details[open]'))
+      load().catch(error => say(`No se pudo actualizar la asistencia: ${error.message} Se muestra lo último confirmado; usa Actualizar para reintentar.`)); }, 30000);
   }
 
   return {init, show};

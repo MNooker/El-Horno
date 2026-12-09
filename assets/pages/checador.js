@@ -7,7 +7,7 @@ DB.ready.then(() => {
   const BUTTON = {in: 'Registrar entrada', break_start: 'Iniciar descanso', break_end: 'Terminar descanso', out: 'Registrar salida'};
   const STATE = {off: ['Fuera de turno', 'Aún no has entrado.'], working: ['En jornada', 'Trabajando.'], break: ['En descanso', 'En descanso.']};
   const NETWORK = ['network', 'timeout', 'server', 'response'];  // no sabemos si el servidor guardó la operación
-  let status = null, loading = true, busy = false, unsure = false, fatal = '', note = {tone: '', text: ''}, retry = null;
+  let status = null, loading = true, busy = false, unsure = false, fatal = '', note = {tone: '', text: ''}, retry = null, seq = 0;  // seq: un refresco lento no pisa un estado más nuevo
 
   const hm = local => local.slice(11, 16);
   const longDate = local => new Date(+local.slice(0, 4), +local.slice(5, 7) - 1, +local.slice(8, 10))
@@ -53,15 +53,18 @@ DB.ready.then(() => {
   const render = () => rerender(root, paint);
 
   async function load(quiet = false) {
-    loading = true; if (!quiet) render();
+    const mine = ++seq; loading = true; if (!quiet) render();
     try {
-      status = await request('attendance'); fatal = '';
+      const fresh = await request('attendance');
+      if (mine !== seq) return;  // llegó otro refresco o una acción después: esta respuesta ya es vieja
+      status = fresh; fatal = '';
       if (!quiet) note = {tone: '', text: ''};
     } catch (error) {
+      if (mine !== seq) return;
       if (error.kind === 'auth') return location.replace('personal.html?modulo=checador.html');
       if (error.kind === 'validation' && !status) fatal = error.message;
       else note = {tone: 'bad', text: error.message};
-    } finally { loading = false; render(); }
+    } finally { if (mine === seq) { loading = false; render(); } }
   }
 
   // Tras una respuesta perdida no se habilita otra acción hasta leer el estado confirmado.
@@ -88,7 +91,7 @@ DB.ready.then(() => {
     if (kind === 'out' && await ask({title: '¿Registrar tu salida?', text: 'Se cerrará tu jornada. Si te equivocas, Administración tendrá que corregirla.', confirm: 'Sí, registrar salida'}) === null) return;
     if (locked()) return;
     const before = status.last, requestId = newId();
-    busy = true; note = {tone: 'wait', text: 'Guardando…'}; render();
+    seq++; busy = true; note = {tone: 'wait', text: 'Guardando…'}; render();
     try {
       status = await request('attendance', {action: 'punch', kind, requestId});
       note = {tone: 'ok', text: `${DONE[kind]} a las ${hm(status.movement.local)}.`};

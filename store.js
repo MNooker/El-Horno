@@ -108,7 +108,7 @@ document.addEventListener('focusout',e=>{if(checkable(e.target)&&e.target.form)m
 for(const type of['focusin','input'])document.addEventListener(type,e=>{if(e.target.getAttribute?.('aria-invalid')==='true'&&!e.target.closest?.('[data-own-errors]'))markField(e.target,'')});
 document.addEventListener('invalid',e=>{const f=e.target;if(!checkable(f))return;e.preventDefault();const form=f.form;if(form&&!form._focused){form._focused=true;f.focus();setTimeout(()=>{form._focused=false})}markField(f,fieldMsg(f)||'Revisa este dato.')},true);
 // Repinta conservando el foco: se vuelve a enfocar el mismo control (por id o data-*).
-function focusKey(el){if(el.id)return'#'+CSS.escape(el.id);const e=Object.entries(el.dataset);return e.length?e.map(([k,v])=>`[data-${k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}="${CSS.escape(v)}"]`).join(''):null}
+function focusKey(el){if(el.id)return'#'+CSS.escape(el.id);const e=Object.entries(el.dataset);return e.length?e.map(([k,v])=>`[data-${k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}="${CSS.escape(v)}"]`).join(''):el.name?`[name="${CSS.escape(el.name)}"]`:null}
 function rerender(root,paint){const a=document.activeElement,key=a&&root.contains(a)&&a!==root?focusKey(a):null;paint();if(key)root.querySelector(key)?.focus({preventScroll:true})}
 // Confirmación propia (sustituye confirm()). Devuelve el motivo escrito ('' si no se pidió) o null si se cancela.
 function ask({title,text,confirm='Confirmar',reason=''}){return new Promise(resolve=>{
