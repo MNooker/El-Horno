@@ -14,7 +14,7 @@ const Prepayroll = (() => {
     if (line.kind === 'worked') return `Trabajado ${time(line.seconds)} × ${cash(line.rateCents)}/h`;
     if (line.kind === 'leave_paid') return `Permiso con goce · turno de ${time(line.seconds)} × ${cash(line.rateCents)}/h · ${esc(line.reason)}`;
     if (line.kind === 'leave_unpaid') return `Permiso sin goce · ${esc(line.reason)}`;
-    return `Entrega ${esc(line.order)} · comisión fijada al aceptarla`;
+    return `Entrega ${esc(line.order)} · comisión fijada al aceptarla${line.driver ? ` · hecha con el perfil ${esc(line.driver)}, pagada por decisión de Administración` : ''}`;
   }
 
   function paint(keep) {
@@ -35,13 +35,24 @@ const Prepayroll = (() => {
           <p class="muted">${view?.absences.length ? view.absences.map(a => `${date(a.day)} ${a.paid ? 'con' : 'sin'} goce`).join(' · ') : 'Sin permisos en el periodo'}. Un permiso no se borra.</p></form></section></div>`;
   }
 
+  // Las entregas elegidas viajan con el periodo mientras la pantalla siga mostrando ese mismo periodo.
+  const carry = p => view && p && p.employee === view.employee.id && p.starts === view.starts && p.ends === view.ends ? {...p, include: view.included} : p;
+  const query = k => `prepayroll?employee=${k.employee}&starts=${k.starts}&ends=${k.ends}${k.include?.length ? '&include=' + encodeURIComponent(k.include.join(',')) : ''}`;
+
   const render = keep => rerender(root.querySelector('[data-prepayroll-content]'), () => paint(keep));  // conserva el foco al repintar
 
   function result() {
     const lines = view.lines.map(l => `<tr><th scope="row">${date(l.day)}</th><td data-label="Concepto">${concept(l)}</td><td data-label="Importe">${cash(l.amountCents)}</td></tr>`).join('');
     const blockers = view.blockers.length ? `<ul class="att-review" role="alert">${view.blockers.map(b => `<li><b>Pendiente</b><span>${esc(b)}</span></li>`).join('')}</ul>` : '';
     const u = view.approved ? null : view.unlinked;  // perfiles integrados: sin empleado, ninguna prenómina las paga
-    const unlinked = u ? `<ul class="att-review" role="status"><li><b>Aviso</b><span>${u.count} entrega${u.count === 1 ? '' : 's'} por ${cash(u.cents)} de ${esc(u.drivers.join(', '))} no ${u.count === 1 ? 'está ligada' : 'están ligadas'} a ningún empleado y no ${u.count === 1 ? 'entra' : 'entran'} en esta ni en otra prenómina. Administración debe decidir cómo pagarlas.</span></li></ul>` : '';
+    const note = !u ? '' : u.count
+      ? `${u.count} entrega${u.count === 1 ? '' : 's'} por ${cash(u.cents)} de ${esc(u.drivers.join(', '))} no ${u.count === 1 ? 'está ligada' : 'están ligadas'} a ningún empleado y, si no las eliges abajo, no ${u.count === 1 ? 'entra' : 'entran'} en ninguna prenómina.`
+      : 'Elegiste pagar en esta prenómina todas las entregas sin empleado del periodo.';
+    const unlinked = u ? `<ul class="att-review" role="status"><li><b>Aviso</b><span>${note}</span></li></ul>
+      <form class="att-capture" data-prepayroll-include><fieldset class="att-pick"><legend>Entregas sin empleado: marca las que se pagan a ${esc(view.employee.name)} en esta prenómina</legend>${u.orders.map(o =>
+        `<label><input type="checkbox" name="order" value="${esc(o.id)}" ${o.included ? 'checked' : ''}> ${esc(o.id)} · ${date(o.day)} · ${esc(o.driver)} · ${cash(o.cents)}</label>`).join('')}</fieldset>
+        <button class="btn ghost" type="submit" data-prepayroll-apply-include>Aplicar selección</button>
+        <p class="muted">Se paga solo lo que marques y una entrega pagada aquí ya no se ofrece en otra prenómina. Lo aprobado no se puede deshacer.</p></form>` : '';
     const approval = view.approved
       ? `<p class="muted">Aprobada por ${esc(view.approvedBy)} el ${esc(view.approvedAt.replace('T', ' '))}. Este desglose se conserva aunque cambien tarifas o entregas.</p>`
       : `<button class="btn" type="button" data-prepayroll-approve ${view.blockers.length || !view.lines.length ? 'disabled' : ''}>Aprobar prenómina de ${cash(view.totalCents)}</button>`;
@@ -55,8 +66,8 @@ const Prepayroll = (() => {
     const held = root.contains(document.activeElement) ? focusKey(document.activeElement) : null;  // antes de deshabilitar: un botón deshabilitado pierde el foco
     busy = true; say('Procesando…');
     root.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    const keep = target || period();
-    try { await work(); view = keep ? await request(`prepayroll?employee=${keep.employee}&starts=${keep.starts}&ends=${keep.ends}`) : view; render(keep); say(message); if (held) root.querySelector(held)?.focus({preventScroll: true}); }
+    const keep = target || carry(period());
+    try { await work(); view = keep ? await request(query(keep)) : view; render(keep); say(message); if (held) root.querySelector(held)?.focus({preventScroll: true}); }
     catch (error) {
       if (!NETWORK.includes(error.kind)) approveId = null;  // en fallos de red se conserva el mismo requestId
       render(keep); say(error.message + (NETWORK.includes(error.kind) ? ' Vuelve a calcular el periodo antes de reintentar.' : ''), true);
@@ -68,6 +79,11 @@ const Prepayroll = (() => {
     root.addEventListener('submit', event => {
       event.preventDefault();
       const form = event.target, now = period();
+      if (form.matches('[data-prepayroll-include]')) {  // se recalcula lo que la pantalla muestra, con las entregas marcadas
+        const picked = [...form.querySelectorAll('input[name=order]:checked')].map(i => i.value);
+        approveId = null;
+        return run(() => Promise.resolve(), 'Selección aplicada.', {employee: view.employee.id, starts: view.starts, ends: view.ends, include: picked});
+      }
       if (form.matches('[data-prepayroll-period]')) { approveId = null; return run(() => Promise.resolve(), 'Periodo calculado.'); }
       if (form.matches('[data-prepayroll-rate]')) return run(() => request('prepayroll', {action: 'rate', employee: now.employee, hourly: Number(form.elements.hourly.value), from: form.elements.from.value}), 'Tarifa guardada.');
       if (form.matches('[data-prepayroll-leave]')) return run(() => request('prepayroll', {action: 'absence', employee: now.employee, day: form.elements.day.value, paid: form.elements.paid.value === 'true', reason: form.elements.reason.value.trim()}), 'Permiso registrado.');
@@ -75,7 +91,7 @@ const Prepayroll = (() => {
     root.addEventListener('click', event => {
       if (!event.target.closest('[data-prepayroll-approve]') || busy) return;
       // Se aprueba lo que la pantalla muestra (view), no lo que el formulario diga ahora.
-      const seen = {employee: view.employee.id, starts: view.starts, ends: view.ends};
+      const seen = {employee: view.employee.id, starts: view.starts, ends: view.ends, include: view.included};
       approveId ??= newId();
       run(() => request('prepayroll', {action: 'approve', ...seen, digest: view.digest, requestId: approveId}), 'Prenómina aprobada.', seen);
     });

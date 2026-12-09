@@ -65,20 +65,21 @@ class PrepayrollTests(unittest.TestCase):
         with core.connect() as db:
             db.execute('INSERT INTO orders VALUES(?,?)', (order_id, json.dumps(o)))
 
-    def view(self, starts='2026-12-01', ends='2026-12-07'):
+    def view(self, starts='2026-12-01', ends='2026-12-07', **extra):
         with core.connect() as db:
-            return prepayroll.prepayroll_view(db, dict(employee=self.rider, starts=starts, ends=ends))
+            return prepayroll.prepayroll_view(db, dict(employee=self.rider, starts=starts, ends=ends, **extra))
 
     def test_approving_with_an_id_that_breaks_the_shared_rule_is_refused(self):
         for bad in ('corto', 'con espacios 123'):
             with self.assertRaisesRegex(core.Invalid, 'identificador'):
                 self.approve(request_id=bad, starts='2026-12-01', ends='2026-12-07')
 
-    def approve(self, request_id=None, digest=..., **period):
+    def approve(self, request_id=None, digest=..., include=None, **period):
         window = {'starts': '2026-12-01', 'ends': '2026-12-07'} | period
+        extra = {'include': include} if include is not None else {}
         if digest is ...:    # como la pantalla: primero calcula el periodo y luego aprueba lo que vio
-            digest = self.view(window['starts'], window['ends'])['digest']
-        return self.act(action='approve', employee=self.rider, requestId=request_id or secrets.token_hex(8), digest=digest, **window)
+            digest = self.view(window['starts'], window['ends'], **extra)['digest']
+        return self.act(action='approve', employee=self.rider, requestId=request_id or secrets.token_hex(8), digest=digest, **window, **extra)
 
     # -- caso de aceptación --------------------------------------------------- #
     def test_period_with_known_rate_one_leave_and_one_delivery_explains_each_amount(self):
@@ -191,6 +192,47 @@ class PrepayrollTests(unittest.TestCase):
         self.delivery('EH-9004', 4, driver='Repartidor 1')    # lo que se guarda con un perfil integrado
         self.assertEqual([x for x in self.view()['lines'] if x['kind'] == 'delivery'], [])
 
+    def test_administration_can_choose_to_pay_deliveries_of_a_shared_profile_in_this_prepayroll(self):
+        self.delivery('EH-9001', 4)                                       # de Rita: se paga siempre
+        self.delivery('EH-9004', 4, pay=40.0, driver='Repartidor 1')
+        self.delivery('EH-9005', 5, pay=25.5, driver='Repartidor 2')
+        plain = self.view()
+        self.assertEqual(plain['unlinked']['count'], 2)
+        self.assertEqual([(o['id'], o['driver'], o['cents'], o['included']) for o in plain['unlinked']['orders']],
+                         [('EH-9004', 'Repartidor 1', 4000, False), ('EH-9005', 'Repartidor 2', 2550, False)])
+        chosen = self.view(include=['EH-9004'])
+        deliveries = [x for x in chosen['lines'] if x['kind'] == 'delivery']
+        self.assertEqual([(x['order'], x['amountCents'], x.get('driver')) for x in deliveries],
+                         [('EH-9001', 3500, None), ('EH-9004', 4000, 'Repartidor 1')])
+        self.assertEqual(chosen['totalCents'], plain['totalCents'] + 4000)
+        self.assertEqual(chosen['included'], ['EH-9004'])
+        self.assertEqual((chosen['unlinked']['count'], chosen['unlinked']['cents'], chosen['unlinked']['drivers']), (1, 2550, ['Repartidor 2']))
+        self.assertEqual([o['included'] for o in chosen['unlinked']['orders']], [True, False])
+        self.assertNotEqual(chosen['digest'], plain['digest'])            # la huella cubre lo que se eligió
+        done = self.approve('c580-0001', digest=chosen['digest'], include=['EH-9004'])
+        self.assertEqual(done['totalCents'], chosen['totalCents'])
+        self.assertEqual(self.count('prepayroll_deliveries'), 2)          # EH-9001 y EH-9004 quedan reclamadas
+        other = self.hire('Otro Reparto', 'repartidor', 'otro.reparto')
+        self.rate(other, '100.00', '2026-12-01')
+        with core.connect() as db:
+            theirs = prepayroll.prepayroll_view(db, dict(employee=other, starts='2026-12-01', ends='2026-12-07'))
+        self.assertEqual([o['id'] for o in theirs['unlinked']['orders']], ['EH-9005'])   # EH-9004 ya no se ofrece a nadie más
+
+    def test_choosing_deliveries_is_bound_to_the_reviewed_calculation_and_only_accepts_real_candidates(self):
+        self.delivery('EH-9001', 4)
+        self.delivery('EH-9004', 4, pay=40.0, driver='Repartidor 1')
+        self.delivery('EH-9006', 4, driver='Repartidor 3', demo=True)
+        chosen = self.view(include=['EH-9004'])
+        with self.assertRaisesRegex(core.Invalid, 'cambió desde que lo revisaste'):     # aprobar sin lo elegido, con la huella de lo elegido
+            self.approve('c580-0002', digest=chosen['digest'])
+        with self.assertRaisesRegex(core.Invalid, 'cambió desde que lo revisaste'):     # y al revés
+            self.approve('c580-0003', digest=self.view()['digest'], include=['EH-9004'])
+        for bad in (['EH-9001'], ['EH-9006'], ['EH-0000'], [7]):                       # propia, demo, inexistente, tipo inválido
+            with self.assertRaisesRegex(core.Invalid, 'no es una entrega sin empleado'):
+                self.view(include=bad)
+        self.assertEqual(self.view(include='EH-9004,')['included'], ['EH-9004'])        # la URL manda la lista separada por comas
+        self.assertEqual(self.count('prepayrolls'), 0)
+
     def test_deliveries_by_drivers_without_an_employee_are_flagged_not_silently_left_out(self):
         other = self.hire('Otro Reparto', 'repartidor', 'otro.reparto')
         self.delivery('EH-9001', 4)                                       # de Rita: se paga
@@ -200,7 +242,8 @@ class PrepayrollTests(unittest.TestCase):
         self.delivery('EH-9007', 4, driver='otro.reparto')                # de otra persona con cuenta: va en su prenómina, no es aviso
         view = self.view()
         self.assertEqual([x['order'] for x in view['lines'] if x['kind'] == 'delivery'], ['EH-9001'])
-        self.assertEqual(view.get('unlinked'), {'count': 2, 'cents': 6550, 'drivers': ['Repartidor 1', 'Repartidor 2']})
+        self.assertEqual({k: view['unlinked'][k] for k in ('count', 'cents', 'drivers')},
+                         {'count': 2, 'cents': 6550, 'drivers': ['Repartidor 1', 'Repartidor 2']})
         with core.connect() as db:
             theirs = prepayroll.prepayroll_view(db, dict(employee=other, starts='2026-12-01', ends='2026-12-07'))
         self.assertEqual([x['order'] for x in theirs['lines'] if x['kind'] == 'delivery'], ['EH-9007'])
