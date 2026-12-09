@@ -71,6 +71,35 @@ def shop_flow(page: Page, base: str) -> str:
     return folio
 
 
+def shop_zone_flow(browser, base: str) -> None:
+    """Un cliente cuyo navegador no está en Chihuahua ve y puede elegir solo horarios válidos de la tienda."""
+    for n, zone in enumerate(("UTC", "Pacific/Auckland")):
+        ctx = browser.new_context(viewport={"width": 390, "height": 844}, locale="es-MX", timezone_id=zone)
+        page = ctx.new_page()
+        page.goto(base + "/")
+        settle(page)
+        site = state(ctx, base)["site"]
+        page.locator("[data-a]:not([disabled])").first.click()
+        page.locator("#cb").click()
+        page.locator('#f input[name="ty"][value="delivery"]').check()
+        slots = page.locator("#sl option").evaluate_all("els => els.map(e => [Number(e.value), e.textContent])")
+        assert slots, f"{zone}: sin horarios"
+        for ms, label in slots:
+            local = datetime.fromtimestamp(ms / 1000, ZoneInfo(ZONE))
+            assert site["open"] <= local.hour < site["close"] and local.minute in (0, 30), f"{zone}: {label} cae a las {local:%H:%M} en Chihuahua"
+            assert label.endswith(local.strftime("%H:%M")), f"{zone}: la etiqueta {label} no es la hora de Chihuahua ({local:%H:%M})"
+        form = page.locator("#f")
+        form.locator('[name="nom"]').fill("Cliente de otra zona")
+        form.locator('[name="tel"]').fill(f"555123456{n + 1}")
+        form.locator('[name="adr"]').fill("Calle Falsa 123, Colonia Centro")
+        form.locator('input[type="checkbox"]').check()
+        form.locator("#go").click()
+        expect(page.locator("#ok")).to_be_visible()  # el servidor aceptó el primer horario ofrecido
+        ctx.close()
+        note(f"Tienda con el navegador en {zone}", "todos los horarios son de atención en Chihuahua, con su hora en la etiqueta, y el servidor acepta el primero",
+             f"{len(slots)} horarios válidos; pedido a domicilio aceptado")
+
+
 def admin_flow(page: Page, base: str, folio: str, password: str) -> None:
     page.goto(base + "/admin.html")
     page.locator("dialog.login input[name=password]").fill(password)
@@ -571,6 +600,7 @@ def main() -> int:
             page = ctx.new_page()
             folio = shop_flow(page, base)
             print("OK compra y seguimiento", folio)
+            shop_zone_flow(browser, base)
             isolation(base, keys, make)
             print("OK aislamiento entre perfiles")
             admin_flow(make().new_page(), base, folio, keys["admin"])

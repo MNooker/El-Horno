@@ -17,7 +17,7 @@ async function client(){
   window:{addEventListener(){},dispatchEvent(e){events.push(e)}},addEventListener(){},
   document:{body,querySelector:s=>nodes.get(s)||null,querySelectorAll:()=>[],addEventListener(){},createElement:()=>({setAttribute(){}})}
  });
- vm.runInContext(source+'\nglobalThis.api={DB,request,ApiError,cartSubtotal};',context);
+ vm.runInContext(source+'\nglobalThis.api={DB,request,ApiError,cartSubtotal,shopSlots};',context);
  await context.api.DB.ready;
  return {context,...context.api,classes,events,timers,nodes};
 }
@@ -79,4 +79,28 @@ test('estimación de caja acepta efectivo decimal exacto',async()=>{
  const c=await client();
  assert.equal(c.cartSubtotal({p0:3},[{id:'p0',p:0.1}]),0.3);
  assert.equal(c.cartSubtotal({p0:3,p1:2},[{id:'p0',p:0.29},{id:'p1',p:1.01}]),2.89);
+});
+
+test('los horarios de entrega son los de Chihuahua, sin importar la zona del navegador',async()=>{
+ const c=await client(),zone='America/Chihuahua';
+ const now=Date.UTC(2026,11,9,20,0),min=now+45*6e4;   // 14:00 del 9 de diciembre en Chihuahua
+ const wall=ms=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:zone,hourCycle:'h23',day:'numeric',hour:'numeric',minute:'numeric'}).formatToParts(ms).map(p=>[p.type,+p.value]));
+ const was=process.env.TZ;
+ try{
+  const expected=c.shopSlots(now,min,7,20).map(s=>s.value);   // la zona del navegador no debe cambiar nada
+  for(const tz of ['America/Chihuahua','UTC','Asia/Tokyo','Pacific/Auckland','America/Los_Angeles']){
+   process.env.TZ=tz;
+   const out=c.shopSlots(now,min,7,20);
+   assert.deepEqual(out.map(s=>s.value),expected,tz);
+   assert.ok(out.length>=16&&out.every(s=>s.value>min),tz);
+   for(const s of out){
+    const w=wall(s.value);
+    assert.ok(w.hour>=7&&w.hour<20&&[0,30].includes(w.minute),`${tz}: ${s.label} cae a las ${w.hour}:${w.minute} en Chihuahua`);
+    assert.ok(s.label.endsWith(`${String(w.hour).padStart(2,'0')}:${String(w.minute).padStart(2,'0')}`),`${tz}: etiqueta ${s.label}`);
+   }
+  }
+  assert.equal(expected[0],Date.UTC(2026,11,9,21,0));          // 14:00 + 45 min de anticipación: el primero es 15:00 de hoy
+  assert.equal(c.shopSlots(now,min,7,20)[0].label,'Hoy 15:00');
+  assert.ok(c.shopSlots(now,min,7,20).some(s=>s.label==='Mañana 07:00'));
+ }finally{if(was===undefined)delete process.env.TZ;else process.env.TZ=was}
 });

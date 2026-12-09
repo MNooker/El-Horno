@@ -3,6 +3,15 @@ const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelecto
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $m=n=>'$'+Number(n).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2});
 // Estimación visual en centavos enteros; el servidor sigue siendo la autoridad.
+const SHOP_TZ='America/Chihuahua';   // zona con la que el servidor valida los horarios (core.TZ_NAME)
+const shopClock=new Intl.DateTimeFormat('en-US',{timeZone:SHOP_TZ,hourCycle:'h23',year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'numeric'});
+function shopWall(ms){const w={};for(const p of shopClock.formatToParts(ms))w[p.type]=+p.value;return w}
+// Instante en que el reloj de la tienda marca esa fecha y hora; no depende de la zona del navegador.
+function shopInstant(y,mo,d,h,mi){const want=Date.UTC(y,mo-1,d,h,mi);let at=want;for(let i=0;i<2;i++){const w=shopWall(at);at+=want-Date.UTC(w.year,w.month-1,w.day,w.hour,w.minute)}return at}
+function shopSlots(now,min,open,close){const t=shopWall(now),out=[];
+ for(let day=0;day<4&&out.length<16;day++){const d=new Date(Date.UTC(t.year,t.month-1,t.day+day));
+  for(let m=open*60;m<close*60;m+=30){const h=Math.floor(m/60),mi=m%60,value=shopInstant(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate(),h,mi);
+   if(value>min)out.push({value,label:`${['Hoy','Mañana','En 2 días','En 3 días'][day]} ${String(h).padStart(2,'0')}:${String(mi).padStart(2,'0')}`})}}return out}
 function cartSubtotal(cart,products){return Object.entries(cart).reduce((cents,[id,qty])=>cents+Math.round(products.find(p=>p.id===id).p*100)*qty,0)/100}
 const ST={new:'Recibido',prep:'En preparación',ready:'Listo',route:'En camino',done:'Entregado',cancel:'Cancelado'};
 const CATS=['Bollería','Pan dulce','Pan de mesa','Pasteles','Bebidas','Paquetes'];
