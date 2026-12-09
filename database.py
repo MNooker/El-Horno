@@ -156,12 +156,14 @@ LOCKED = ("pay_rates", "absences", "prepayrolls", "prepayroll_deliveries", "cash
 
 def initialize() -> None:
     with connect() as db:
-        db.execute("PRAGMA journal_mode=WAL")
+        if not core.TURSO_URL:  # Turso ya trabaja en WAL y no acepta cambiarlo
+            db.execute("PRAGMA journal_mode=WAL")
         db.executescript(SCHEMA + "".join(
             f"CREATE TRIGGER IF NOT EXISTS {t}_keep BEFORE UPDATE ON {t} BEGIN SELECT RAISE(ABORT,'Este registro no se modifica.'); END;"
             f"CREATE TRIGGER IF NOT EXISTS {t}_no_delete BEFORE DELETE ON {t} BEGIN SELECT RAISE(ABORT,'Este registro no se borra.'); END;"
             for t in LOCKED))
         if not db.execute("SELECT 1 FROM meta").fetchone():
+            db.execute("BEGIN IMMEDIATE")  # la semilla entra completa o no entra, también en Turso
             seed = json.loads((ROOT / "seed.json").read_text())
             # Los pedidos de ejemplo se identifican claramente y reservan sus piezas.
             for o in seed["orders"]:
@@ -178,7 +180,8 @@ def initialize() -> None:
                 "INSERT INTO orders VALUES(?,?)",
                 [(o["id"], json.dumps(o)) for o in seed["orders"]],
             )
-    core.DB.chmod(0o600)
+    if not core.TURSO_URL:
+        core.DB.chmod(0o600)
 
 
 def read(db: sqlite3.Connection) -> State:
@@ -193,11 +196,14 @@ def read(db: sqlite3.Connection) -> State:
     )
 
 
-def write(db: sqlite3.Connection, s: State) -> None:
+def write(db: sqlite3.Connection, s: State, before: State) -> None:
+    """Guarda solo lo que cambió respecto a `before` (el estado leído en la misma transacción)."""
     db.execute("UPDATE meta SET seq=?,rev=rev+1 WHERE id=1", (s["seq"],))
-    db.execute("UPDATE settings SET payload=? WHERE id=1", (json.dumps(s["site"]),))
+    if s["site"] != before["site"]:
+        db.execute("UPDATE settings SET payload=? WHERE id=1", (json.dumps(s["site"]),))
     for table in ("products", "orders"):
-        db.executemany(
-            f"INSERT INTO {table} VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
-            [(x["id"], json.dumps(x, ensure_ascii=False)) for x in s[table]],  # type: ignore[literal-required]
-        )
+        old = {x["id"]: x for x in before[table]}  # type: ignore[literal-required]
+        changed = [(x["id"], json.dumps(x, ensure_ascii=False)) for x in s[table] if old.get(x["id"]) != x]  # type: ignore[literal-required]
+        if changed:
+            db.executemany(
+                f"INSERT INTO {table} VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", changed)

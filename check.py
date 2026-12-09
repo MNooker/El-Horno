@@ -14,8 +14,11 @@ ROOT = Path(__file__).resolve().parent
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix='horno-check-') as isolated:
-        env = {**os.environ, 'HORNO_DATA_DIR': isolated}
-        subprocess.run(['python', '-m', 'unittest', 'test_server', 'test_attendance', 'test_prepayroll', 'test_cash', '-v'],
+        # Sin TURSO_DATABASE_URL: las pruebas nunca tocan la base real (test_turso usa solo TURSO_TEST_URL local).
+        env = {k: v for k, v in os.environ.items() if k not in ('TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN')}
+        env['HORNO_DATA_DIR'] = isolated
+        subprocess.run(['python', '-m', 'unittest', 'test_server', 'test_attendance', 'test_prepayroll', 'test_cash',
+                        'test_turso', '-v'],
                        cwd=ROOT, env=env, check=True)
         subprocess.run(['python', '-m', 'py_compile', *sorted(p.name for p in ROOT.glob('*.py'))], cwd=ROOT, env=env, check=True)
         subprocess.run(['node', '--test', 'test_store.cjs'], cwd=ROOT, check=True)

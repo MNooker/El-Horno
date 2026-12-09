@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import core
 import hmac
 import json
@@ -205,12 +206,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self.response({"error": str(error)}, 400)
 
     def get_state(self, url: Any) -> None:
-        with LOCK, connect() as db:
-            s = read(db)
-        role = self.role()
         since = parse_qs(url.query).get("since", [None])[0]
-        if since == str(s["rev"]):  # nada cambió: respuesta mínima
-            return self.response({"rev": s["rev"], "role": role, "unchanged": True})
+        with LOCK, connect() as db:
+            rev = db.execute("SELECT rev FROM meta WHERE id=1").fetchone()[0]
+            s = None if since == str(rev) else read(db)  # sin cambios no se leen pedidos ni productos
+        role = self.role()
+        if s is None:
+            return self.response({"rev": rev, "role": role, "unchanged": True})
         return self.response(view_for(s, role, self.who()[1]))
 
     def get_staff(self, url: Any) -> None:
@@ -378,8 +380,9 @@ class Handler(SimpleHTTPRequestHandler):
         with LOCK, connect() as db:
             db.execute("BEGIN IMMEDIATE")
             s = read(db)
+            before = copy.deepcopy(s)
             result = action(s, a, *self.who())
-            write(db, s)
+            write(db, s, before)
         return self.response(result)
 
 

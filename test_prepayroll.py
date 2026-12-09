@@ -16,6 +16,8 @@ import prepayroll
 import staff
 from testkit import ADMIN, TZ, ms
 
+core.TURSO_URL = ''  # las pruebas nunca usan la base real de Turso
+
 CAJA = {'role': 'caja', 'label': 'ana', 'employee': 1}
 
 

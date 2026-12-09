@@ -142,6 +142,32 @@ python backup.py
 
 La copia queda en `data/backups/`. Guardar también `data/accesos.json` de forma privada. No sustituir una base activa con una copia mientras el servidor esté funcionando.
 
+## Base de datos en Turso (opcional)
+
+Con `TURSO_DATABASE_URL` y `TURSO_AUTH_TOKEN` la app guarda en Turso (libSQL en la nube) en lugar de `data/elhorno.sqlite3`; sin ellas todo sigue igual. Cada acción viaja por internet: si se cae la conexión, tienda y caja responden "No se pudo guardar" hasta que vuelva. `data/accesos.json` se queda en la PC.
+
+Migración sin perder datos, en la PC del servidor:
+
+```sh
+curl -sSfL https://get.tur.so/install.sh | bash   # CLI de Turso
+turso auth login                                   # con la cuenta del negocio
+systemctl --user stop el-horno el-horno-update.timer
+python backup.py                                   # imprime la ruta de la copia: úsala como COPIA
+python -c "import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute('PRAGMA journal_mode=WAL')" COPIA
+turso db create el-horno --from-file COPIA
+mkdir -p ~/.config/el-horno
+(umask 077; { echo "TURSO_DATABASE_URL=$(turso db show el-horno --url)"; echo "TURSO_AUTH_TOKEN=$(turso db tokens create el-horno)"; } > ~/.config/el-horno/turso.env)
+python -m venv ~/.local/share/el-horno/venv && ~/.local/share/el-horno/venv/bin/pip install libsql
+(set -a; . ~/.config/el-horno/turso.env; ~/.local/share/el-horno/venv/bin/python backup.py)   # exporta desde Turso: DESDE_TURSO
+python -c "import sqlite3,sys; [print(f, sqlite3.connect(f).execute('SELECT count(*) FROM orders').fetchone()[0]) for f in sys.argv[1:]]" COPIA DESDE_TURSO
+mkdir -p ~/.config/systemd/user/el-horno.service.d && cp deploy/el-horno-turso.conf ~/.config/systemd/user/el-horno.service.d/turso.conf
+systemctl --user daemon-reload && systemctl --user start el-horno el-horno-update.timer
+```
+
+Los dos conteos de pedidos deben ser iguales antes de arrancar. `data/elhorno.sqlite3` queda intacta como copia previa. Para volver a SQLite local: borra `turso.conf`, `daemon-reload` y reinicia; lo guardado en Turso se trae con el respaldo exportado, que reemplaza la base con el servicio detenido.
+
+Con `turso.env` cargado, `python backup.py` exporta Turso a `data/backups/`; el actualizador lo hace solo antes de cada actualización. Las pruebas nunca usan esas credenciales: `test_turso.py` solo corre contra un servidor local (`turso dev --port 8090` y `TURSO_TEST_URL=http://127.0.0.1:8090`).
+
 ## Material de ejemplo y límites
 
 Se conservaron 16 productos y tres pedidos de ejemplo iniciales, marcados como tales y excluidos de ventas y ganancias. Los precios, dirección, teléfono, horarios, reseñas y textos legales iniciales son de demostración; personalizarlos antes de atender clientes. Las imágenes y el logo se extrajeron del HTML proporcionado y se usan como ilustraciones.

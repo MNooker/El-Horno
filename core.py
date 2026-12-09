@@ -74,10 +74,17 @@ class ClosingConnection(sqlite3.Connection):
             self.close()
 
 
+TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "")
+
+
 def connect() -> sqlite3.Connection:
-    db = sqlite3.connect(DB, timeout=15, factory=ClosingConnection)
+    if TURSO_URL:
+        import turso  # solo con Turso se necesita la dependencia libsql
+        db: Any = turso.connect(TURSO_URL, os.environ.get("TURSO_AUTH_TOKEN", ""))
+    else:
+        db = sqlite3.connect(DB, timeout=15, factory=ClosingConnection)
     db.execute("PRAGMA foreign_keys=ON")
-    return db
+    return db  # type: ignore[no-any-return]
 
 
 def require(condition: object, message: str) -> None:

@@ -15,6 +15,8 @@ import database
 import server
 from testkit import ADMIN, ms
 
+core.TURSO_URL = ''  # las pruebas nunca usan la base real de Turso
+
 CAJA = {'role': 'caja', 'label': 'caja', 'employee': None}
 RIDER = {'role': 'repartidor', 'label': 'repartidor1', 'employee': None}
 

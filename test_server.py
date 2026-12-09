@@ -1,6 +1,7 @@
 """Pruebas aisladas de negocio, concurrencia, persistencia y acceso HTTP."""
 import base64
 import concurrent.futures
+import copy
 import json
 import os
 import socket
@@ -22,6 +23,8 @@ import sessions
 import staff
 import server
 
+core.TURSO_URL = ''  # las pruebas nunca usan la base real de Turso
+
 
 class HornoTests(unittest.TestCase):
     def setUp(self):
@@ -31,7 +34,7 @@ class HornoTests(unittest.TestCase):
         with core.connect() as db:return database.read(db)
     def transact(self,action,role='admin',driver=None):
         with core.LOCK,core.connect() as db:
-            db.execute('BEGIN IMMEDIATE');s=database.read(db);result=orders.action(s,action,role,driver);database.write(db,s);return result
+            db.execute('BEGIN IMMEDIATE');s=database.read(db);before=copy.deepcopy(s);result=orders.action(s,action,role,driver);database.write(db,s,before);return result
     def order(self,typ='delivery',qty=1):
         tomorrow=time.localtime(time.time()+86400);at=int(time.mktime((tomorrow.tm_year,tomorrow.tm_mon,tomorrow.tm_mday,12,0,0,0,0,-1))*1000)
         return {'action':'place','order':dict(type=typ,cart={'p0':qty},expectedPrices={'p0':self.state()['products'][0]['p']},name='Prueba aislada',phone='5551234567',addr='Calle de pruebas 123',pay='cash',received=100,slot='Mañana 12:00',scheduledAt=at)}
@@ -168,7 +171,7 @@ class HornoTests(unittest.TestCase):
     def test_unattended_web_order_expires_and_restocks(self):
         before=self.state()['products'][0]['s'];oid=self.transact(self.order(),None)['id']
         with core.LOCK,core.connect() as db:
-            db.execute('BEGIN IMMEDIATE');s=database.read(db);o=next(o for o in s['orders'] if o['id']==oid);o['scheduledAt']=1;database.write(db,s)
+            db.execute('BEGIN IMMEDIATE');s=database.read(db);read_state=copy.deepcopy(s);o=next(o for o in s['orders'] if o['id']==oid);o['scheduledAt']=1;database.write(db,s,read_state)
         self.transact(dict(action='stock',id='p0',delta=0));after=self.state()
         self.assertEqual(next(o for o in after['orders'] if o['id']==oid)['status'],'cancel');self.assertEqual(after['products'][0]['s'],before)
         self.assertTrue(all(o['status']!='cancel' for o in after['orders'] if o.get('demo')))
@@ -272,6 +275,40 @@ class HornoTests(unittest.TestCase):
                 sock.sendall(b'POST /api/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{')
                 self.assertIn(b' 400 ',sock.recv(4096).split(b'\r\n')[0])  # responde y cierra en vez de retener el hilo
         finally:http.shutdown();http.server_close()
+    def test_action_writes_only_changed_rows_and_unchanged_poll_reads_one_row(self):
+        # Con una base remota (Turso) cada fila viaja por internet: un clic no reescribe todo y un sondeo sin cambios no lee todo.
+        oid = self.transact(self.order(), None)['id']
+        with core.connect() as db:
+            db.executescript('CREATE TABLE writes(t TEXT);' + ''.join(
+                f"CREATE TRIGGER w_{t}_{op} AFTER {op} ON {t} BEGIN INSERT INTO writes VALUES('{t}'); END;"
+                for t in ('meta', 'products', 'orders', 'settings') for op in ('INSERT', 'UPDATE')))
+        statements = []
+
+        def traced():
+            db = core.connect()
+            db.set_trace_callback(statements.append)
+            return db
+
+        with server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler) as http, patch.object(server, 'connect', traced):
+            threading.Thread(target=http.serve_forever, daemon=True).start()
+            self.addCleanup(http.shutdown)
+            client = build_opener(HTTPCookieProcessor())
+
+            def call(path, payload=None):
+                data = None if payload is None else json.dumps(payload).encode()
+                request = Request(f'http://127.0.0.1:{http.server_port}/api/{path}', data=data,
+                                  headers={'Content-Type': 'application/json'})
+                with client.open(request) as response:
+                    return json.load(response)
+
+            call('login', dict(role='admin', password=core.CREDENTIALS['admin']))
+            call('action', dict(action='progress', id=oid, expectedStatus='new'))
+            with core.connect() as db:
+                self.assertEqual(sorted(t for (t,) in db.execute('SELECT t FROM writes')), ['meta', 'orders'])
+            rev = call('state')['rev']
+            statements.clear()
+            self.assertTrue(call(f'state?since={rev}')['unchanged'])
+            self.assertEqual([s for s in statements if 'orders' in s or 'products' in s], [])
     def test_http_privacy_login_and_tracking(self):
         http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(http.server_port)
         client=build_opener(HTTPCookieProcessor())

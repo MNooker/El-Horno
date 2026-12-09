@@ -18,6 +18,8 @@ import staff
 import server
 from testkit import ADMIN, TZ
 
+core.TURSO_URL = ''  # las pruebas nunca usan la base real de Turso
+
 
 def local(day, hour, minute, second=0):
     return datetime(2026, 12, day, hour, minute, second, tzinfo=TZ)
