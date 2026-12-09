@@ -114,6 +114,14 @@ def attendance_target(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
     return actor["employee"]
 
 
+def require_unapproved(db: sqlite3.Connection, employee: int, days: set[str]) -> None:
+    """Lo aprobado en prenómina no se reescribe: no se cambia la asistencia de un día que ya está en una."""
+    for day in sorted(days):
+        hit = db.execute("SELECT starts,ends FROM prepayrolls WHERE employee_id=? AND starts<=? AND ends>=?", (employee, day, day)).fetchone()
+        if hit:
+            raise Invalid(f"El {day} ya está en la prenómina aprobada del {hit[0]} al {hit[1]}: su asistencia ya no se puede cambiar.")
+
+
 def record_punch(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
     kind = a.get("kind")
     require(isinstance(kind, str) and kind in ("in", "break_start", "break_end", "out"), "Movimiento inválido.")
@@ -135,6 +143,8 @@ def record_punch(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str, Any
     # El orden es (hora, id): dos movimientos del mismo segundo siguen en el orden en que llegaron.
     if events and iso_utc(moment) < events[-1]["at"]:
         raise Invalid(f"Ya hay un movimiento registrado a las {clock_label(events[-1]['at'])}, posterior a esta hora.")
+    rows = attendance_journeys(db, employee)[0]
+    require_unapproved(db, employee, {local_iso(iso_utc(moment))[:10]} | ({rows[-1]["day"]} if rows and state != "off" else set()))
     cursor = db.execute(
         "INSERT INTO attendance_events(employee_id,kind,at,manual,captured_by,captured_by_employee,request_id,created_at)"
         " VALUES(?,?,?,?,?,?,?,?)",
@@ -159,6 +169,8 @@ def correct_attendance(db: sqlite3.Connection, a: dict[str, Any], actor: dict[st
         raise Invalid(f"La hora no puede ser anterior al movimiento previo ({clock_label(events[index - 1]['at'])}).")
     if index + 1 < len(events) and new > events[index + 1]["at"]:
         raise Invalid(f"La hora no puede ser posterior al movimiento siguiente ({clock_label(events[index + 1]['at'])}).")
+    journey = next(r for r in attendance_journeys(db, owner[0])[0] if any(e["id"] == a["event"] for e in r["events"]))
+    require_unapproved(db, owner[0], {journey["day"], local_iso(events[index]["at"])[:10], local_iso(new)[:10]})
     db.execute(
         "INSERT INTO attendance_corrections(event_id,old_at,new_at,reason,corrected_by,corrected_by_employee,corrected_at)"
         " VALUES(?,?,?,?,?,?,?)",

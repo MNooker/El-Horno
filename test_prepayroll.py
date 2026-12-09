@@ -228,6 +228,37 @@ class PrepayrollTests(unittest.TestCase):
         with self.assertRaisesRegex(core.Invalid, 'ya está aprobado'):
             self.approve('retry-0002')
 
+    def attend(self, actor=ADMIN, **data):
+        now = datetime(2026, 12, 10, 12, 0, tzinfo=TZ).astimezone(timezone.utc)
+        with patch.object(attendance, 'utcnow', lambda: now), core.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            return attendance.attendance_action(db, data, actor)
+
+    def test_attendance_inside_an_approved_period_cannot_be_changed_so_the_approved_hours_stay_true(self):
+        self.approve('c611-0001')                                          # 01–07/12 con la jornada del 02/12
+        with core.connect() as db:
+            out = db.execute("SELECT id FROM attendance_events WHERE kind='out'").fetchone()[0]
+        with self.assertRaisesRegex(core.Invalid, 'prenómina aprobada del 2026-12-01 al 2026-12-07'):
+            self.attend(action='correct', event=out, at='2026-12-02T18:07', reason='salida olvidada')
+        with self.assertRaisesRegex(core.Invalid, 'prenómina aprobada'):                       # historial capturado a mano en un día aprobado
+            self.attend(action='punch', kind='in', employee=self.rider, at='2026-12-05T08:00', requestId='c611-manual-1')
+        self.shift(self.rider, '2026-12-08T08:00', '2026-12-08T16:00')                         # el 08/12 queda fuera del periodo: se puede capturar
+        entered = self.attend(action='punch', kind='in', employee=self.rider, at='2026-12-08T08:00', requestId='c611-manual-2')
+        self.attend(action='punch', kind='out', employee=self.rider, at='2026-12-08T16:00', requestId='c611-manual-3')
+        with self.assertRaisesRegex(core.Invalid, 'prenómina aprobada'):                       # pero no se puede mover hacia un día aprobado
+            self.attend(action='correct', event=entered['movement']['id'], at='2026-12-07T22:00', reason='mal capturada')
+        self.assertEqual(self.count('attendance_corrections'), 0)
+        self.assertEqual(self.view()['totalCents'], 90800)                  # lo aprobado sigue siendo lo que se pagó
+
+    def test_attendance_outside_the_approved_period_and_of_other_people_is_still_allowed(self):
+        self.approve('c611-0002')
+        other = self.hire('Otra Persona', 'repartidor', 'otra.persona')
+        done = self.attend(action='punch', kind='in', employee=other, at='2026-12-05T08:00', requestId='c611-other-1')
+        self.assertFalse(done['replayed'])                                  # otro empleado, mismos días: sin aprobar
+        done = self.attend(action='punch', kind='in', employee=self.rider, at='2026-12-09T08:00', requestId='c611-after-1')
+        self.assertFalse(done['replayed'])                                  # el mismo empleado, día fuera del periodo
+        self.punch('out', datetime(2026, 12, 9, 16, 0, tzinfo=TZ))          # y el empleado sigue checando él mismo
+
     def test_two_simultaneous_approvals_of_the_same_period_leave_one_prepayroll(self):
         digest = self.view()['digest']
         both, results = threading.Barrier(2), []
