@@ -106,8 +106,10 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
     if op == "rate":
         hourly, since = money(a.get("hourly")), staff_date(a.get("from"), False)
         require(hourly > 0, "Escribe una tarifa por hora mayor que cero.")
-        require(not db.execute("SELECT 1 FROM pay_rates WHERE employee_id=? AND effective_from=?", (a["employee"], since)).fetchone(),
-                "Ya hay una tarifa con esa fecha de inicio.")
+        saved = db.execute("SELECT hourly_cents FROM pay_rates WHERE employee_id=? AND effective_from=?", (a["employee"], since)).fetchone()
+        if saved and saved[0] == int(hourly * 100):  # misma tarifa ya guardada: reintento tras una respuesta perdida, no un conflicto
+            return {"rate": {"from": since, "hourlyCents": saved[0]}, "replayed": True}
+        require(not saved, "Ya hay una tarifa con esa fecha de inicio.")
         db.execute("INSERT INTO pay_rates(employee_id,hourly_cents,effective_from,created_by,created_at) VALUES(?,?,?,?,?)",
                    (a["employee"], int(hourly * 100), since, actor["label"], now))
         return {"rate": {"from": since, "hourlyCents": int(hourly * 100)}}
@@ -115,8 +117,10 @@ def prepayroll_action(db: sqlite3.Connection, a: dict[str, Any], actor: dict[str
         day, reason, paid = staff_date(a.get("day"), False), text(a.get("reason"), 200), a.get("paid")
         require(isinstance(paid, bool), "Elige si el permiso es con goce o sin goce.")
         require(len(reason) >= 3, "Escribe el motivo del permiso.")
-        require(not db.execute("SELECT 1 FROM absences WHERE employee_id=? AND day=?", (a["employee"], day)).fetchone(),
-                "Ese empleado ya tiene un permiso ese día.")
+        saved = db.execute("SELECT paid,reason FROM absences WHERE employee_id=? AND day=?", (a["employee"], day)).fetchone()
+        if saved and (bool(saved[0]), saved[1]) == (paid, reason):  # mismo permiso ya guardado: reintento tras una respuesta perdida
+            return {"absence": {"day": day, "paid": paid, "reason": reason}, "replayed": True}
+        require(not saved, "Ese empleado ya tiene un permiso ese día.")
         require(not db.execute("SELECT 1 FROM prepayrolls WHERE employee_id=? AND starts<=? AND ends>=?", (a["employee"], day, day)).fetchone(),
                 "Ese día está en un periodo ya aprobado.")
         require(not any(r["day"] == day for r in attendance_journeys(db, a["employee"])[0]),

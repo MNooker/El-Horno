@@ -155,6 +155,22 @@ class PrepayrollTests(unittest.TestCase):
         with self.assertRaisesRegex(core.Invalid, 'ya tiene un permiso'):
             self.leave('2026-12-03', True)
 
+    def test_repeating_a_saved_rate_or_leave_after_a_lost_response_is_a_replay_not_an_error(self):
+        first = self.rate(self.rider, '150.00', '2026-12-03')
+        again = self.rate(self.rider, '150.00', '2026-12-03')               # la respuesta se perdió y se reintenta
+        self.assertEqual((again['rate'], again.get('replayed')), (first['rate'], True))
+        self.assertEqual(self.count('pay_rates'), 2)                        # la de setUp y esta: no se duplicó
+        with self.assertRaisesRegex(core.Invalid, 'Ya hay una tarifa'):     # otro importe con la misma fecha sí es un conflicto
+            self.rate(self.rider, '175.00', '2026-12-03')
+        left = self.leave('2026-12-03', False, reason='Trámite personal')
+        again = self.leave('2026-12-03', False, reason='Trámite personal')
+        self.assertEqual((again['absence'], again.get('replayed')), (left['absence'], True))
+        self.assertEqual(self.count('absences'), 1)
+        with self.assertRaisesRegex(core.Invalid, 'ya tiene un permiso'):
+            self.leave('2026-12-03', True, reason='Trámite personal')
+        with self.assertRaisesRegex(core.Invalid, 'ya tiene un permiso'):
+            self.leave('2026-12-03', False, reason='Otro motivo')
+
     # -- comisión por entrega ---------------------------------------------------- #
     def test_delivery_commission_is_counted_once_and_never_in_two_prepayrolls(self):
         self.delivery('EH-9001', 7)
