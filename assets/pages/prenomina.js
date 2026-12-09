@@ -38,10 +38,12 @@ const Prepayroll = (() => {
   function result() {
     const lines = view.lines.map(l => `<tr><th scope="row">${date(l.day)}</th><td data-label="Concepto">${concept(l)}</td><td data-label="Importe">${cash(l.amountCents)}</td></tr>`).join('');
     const blockers = view.blockers.length ? `<ul class="att-review" role="alert">${view.blockers.map(b => `<li><b>Pendiente</b><span>${esc(b)}</span></li>`).join('')}</ul>` : '';
+    const u = view.approved ? null : view.unlinked;  // perfiles integrados: sin empleado, ninguna prenómina las paga
+    const unlinked = u ? `<ul class="att-review" role="status"><li><b>Aviso</b><span>${u.count} entrega${u.count === 1 ? '' : 's'} por ${cash(u.cents)} de ${esc(u.drivers.join(', '))} no ${u.count === 1 ? 'está ligada' : 'están ligadas'} a ningún empleado y no ${u.count === 1 ? 'entra' : 'entran'} en esta ni en otra prenómina. Administración debe decidir cómo pagarlas.</span></li></ul>` : '';
     const approval = view.approved
       ? `<p class="muted">Aprobada por ${esc(view.approvedBy)} el ${esc(view.approvedAt.replace('T', ' '))}. Este desglose se conserva aunque cambien tarifas o entregas.</p>`
       : `<button class="btn" type="button" data-prepayroll-approve ${view.blockers.length || !view.lines.length ? 'disabled' : ''}>Aprobar prenómina de ${cash(view.totalCents)}</button>`;
-    return `<section aria-labelledby="pre-result-title"><h2 id="pre-result-title">${esc(view.employee.name)} · ${date(view.starts)} al ${date(view.ends)}${view.approved ? ' · aprobada' : ''}</h2>${blockers}
+    return `<section aria-labelledby="pre-result-title"><h2 id="pre-result-title">${esc(view.employee.name)} · ${date(view.starts)} al ${date(view.ends)}${view.approved ? ' · aprobada' : ''}</h2>${blockers}${unlinked}
       ${view.lines.length ? `<div class="tw" tabindex="0" role="region" aria-label="Desglose"><table><thead><tr><th scope="col">Fecha</th><th scope="col">Concepto</th><th scope="col">Importe</th></tr></thead><tbody>${lines}</tbody>
         <tfoot><tr><th scope="row" colspan="2">Total</th><td data-label="Total"><b>${cash(view.totalCents)}</b></td></tr></tfoot></table></div>` : '<p class="muted">No hay nada que pagar en este periodo.</p>'}${approval}</section>`;
   }

@@ -171,8 +171,22 @@ class PrepayrollTests(unittest.TestCase):
 
     def test_demo_orders_and_other_drivers_do_not_pay_commission(self):
         self.delivery('EH-9003', 4, demo=True)
-        self.delivery('EH-9004', 4, driver='repartidor1')
+        self.delivery('EH-9004', 4, driver='Repartidor 1')    # lo que se guarda con un perfil integrado
         self.assertEqual([x for x in self.view()['lines'] if x['kind'] == 'delivery'], [])
+
+    def test_deliveries_by_drivers_without_an_employee_are_flagged_not_silently_left_out(self):
+        other = self.hire('Otro Reparto', 'repartidor', 'otro.reparto')
+        self.delivery('EH-9001', 4)                                       # de Rita: se paga
+        self.delivery('EH-9004', 4, pay=40.0, driver='Repartidor 1')      # perfil integrado: ningún empleado tiene ese usuario
+        self.delivery('EH-9005', 5, pay=25.5, driver='Repartidor 2')
+        self.delivery('EH-9006', 4, driver='Repartidor 3', demo=True)     # demo: no cuenta
+        self.delivery('EH-9007', 4, driver='otro.reparto')                # de otra persona con cuenta: va en su prenómina, no es aviso
+        view = self.view()
+        self.assertEqual([x['order'] for x in view['lines'] if x['kind'] == 'delivery'], ['EH-9001'])
+        self.assertEqual(view.get('unlinked'), {'count': 2, 'cents': 6550, 'drivers': ['Repartidor 1', 'Repartidor 2']})
+        with core.connect() as db:
+            theirs = prepayroll.prepayroll_view(db, dict(employee=other, starts='2026-12-01', ends='2026-12-07'))
+        self.assertEqual([x['order'] for x in theirs['lines'] if x['kind'] == 'delivery'], ['EH-9007'])
 
     # -- aprobación y desglose conservado ------------------------------------------ #
     def test_approved_breakdown_is_kept_when_rates_or_deliveries_change_later(self):

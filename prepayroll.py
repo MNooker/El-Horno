@@ -75,17 +75,24 @@ def prepayroll_view(db: sqlite3.Connection, a: dict[str, Any]) -> dict[str, Any]
                 lines.append({"kind": "leave_paid" if leave[1] else "leave_unpaid", "day": day, "reason": leave[2],
                               "seconds": planned if leave[1] else 0, "rateCents": rate if leave[1] else None,
                               "amountCents": pay_cents(rate, planned) if leave[1] else 0})
+    unlinked: list[dict[str, Any]] = []  # entregas de un repartidor sin empleado (perfil integrado): nadie las paga
     if person[3]:
+        usernames = {r[0] for r in db.execute("SELECT username FROM employees WHERE username IS NOT NULL")}
         for o in read(db)["orders"]:
             when = datetime.fromtimestamp(o["completedAt"] / 1000, LOCAL_TZ).date().isoformat() if "completedAt" in o else ""
-            if (o.get("driver") == person[3] and o["type"] == "delivery" and o["status"] == "done"
-                    and not o.get("demo") and starts <= when <= ends and o["id"] not in claimed):
+            payable = (o["type"] == "delivery" and o["status"] == "done" and not o.get("demo")
+                       and starts <= when <= ends and o["id"] not in claimed)
+            if payable and o.get("driver") == person[3]:
                 lines.append({"kind": "delivery", "day": when, "order": o["id"],
                               "amountCents": int(Decimal(str(o["driverPay"])) * 100)})  # driverPay quedó congelado al aceptar
+            elif payable and person[2] == "repartidor" and o.get("driver") and o["driver"] not in usernames:
+                unlinked.append(o)
     lines.sort(key=lambda x: (x["day"], x["kind"], x.get("order", "")))
     return {"employee": {"id": person[0], "name": person[1], "role": person[2]}, "starts": starts, "ends": ends,
             "lines": lines, "totalCents": sum(x["amountCents"] for x in lines), "blockers": blockers, "approved": False,
             "digest": lines_digest(person[0], starts, ends, lines),
+            **({"unlinked": {"count": len(unlinked), "drivers": sorted({o["driver"] for o in unlinked}),
+                             "cents": sum(int(Decimal(str(o.get("driverPay") or 0)) * 100) for o in unlinked)}} if unlinked else {}),
             "rates": [{"from": f, "hourlyCents": c} for f, c in rates],
             "absences": [{"day": r[0], "paid": bool(r[1]), "reason": r[2]} for r in absences.values()]}
 
