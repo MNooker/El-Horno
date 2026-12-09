@@ -123,6 +123,8 @@ def read_attendance(db: sqlite3.Connection, query: dict[str, list[str]], actor: 
 
 
 class Handler(SimpleHTTPRequestHandler):
+    timeout = 15  # corta conexiones que no completan la petición: cada una ocupa un hilo
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
@@ -181,9 +183,9 @@ class Handler(SimpleHTTPRequestHandler):
     def read_json(self) -> dict[str, Any]:
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            require(0 < size < 100000, "Petición inválida.")
+            require(0 < size < 100000, "Petición inválida. Recarga la página e inténtalo de nuevo.")
             body = json.loads(self.rfile.read(size))
-        except ValueError as e:
+        except (ValueError, TimeoutError) as e:
             raise Invalid("Petición inválida.") from e
         require(isinstance(body, dict), "Petición inválida.")
         return body
@@ -278,10 +280,10 @@ class Handler(SimpleHTTPRequestHandler):
         except (KeyError, TypeError, ValueError):
             # Payload mal formado que escapó a la validación: se registra para detectar bugs reales.
             traceback.print_exc()
-            return self.response({"error": "Datos inválidos."}, 400)
+            return self.response({"error": "Revisa los datos e inténtalo de nuevo."}, 400)
         except Exception:
             traceback.print_exc()
-            return self.response({"error": "No se pudo guardar la operación."}, 500)
+            return self.response({"error": "No se pudo guardar. Inténtalo de nuevo en un momento."}, 500)
 
     def route(self, path: str, a: dict[str, Any]) -> None:
         handler = POST_ROUTES.get(path)

@@ -35,7 +35,7 @@ function alertNew(d){const ids=new Set(d.orders.map(o=>o.id));
  }}
 const up=async(action,values)=>{await DB.action(action,values);R()};
 document.addEventListener('click',async e=>{const button=e.target.closest('button'),D=button?.dataset;if(!D)return;if(button.id==='export-sales')exportSales();
- if(button.id==='sound'){const on=localStorage.getItem('horno-sound')!=='on';localStorage.setItem('horno-sound',on?'on':'off');button.setAttribute('aria-pressed',String(on));button.textContent=on?'Sonido activado':'Sonido de avisos';if(on)beep()}
+ if(button.id==='sound'){const on=localStorage.getItem('horno-sound')!=='on';localStorage.setItem('horno-sound',on?'on':'off');button.textContent=on?'Silenciar avisos sonoros':'Activar avisos sonoros';if(on)beep()}
  if(D.more!==undefined){limit+=20;R()}
  if(D.t){tab=D.t;limit=20;history.replaceState(null,'',location.pathname+location.search+({inv:'#inventario',staff:'#personal',asist:'#asistencia',pre:'#prenomina',cash:'#corte'}[tab]||''));R()}if(D.fl){fl=D.fl;limit=20;R()}
  if(D.ad){const o=DB.get().orders.find(o=>o.id===D.ad),finish=o.status==='ready'&&o.type==='pickup';if(!finish||await ask({title:'Confirmar entrega y cobro',text:o.pay==='transfer'?'¿Verificaste el abono de la transferencia y entregaste el pedido?':'¿Confirmas que el pago fue recibido y el pedido se entregó?',confirm:'Sí, entregado'})!==null)up('progress',{id:D.ad,confirmPayment:finish})}
@@ -48,6 +48,6 @@ document.addEventListener('change',async e=>{const t=e.target;try{
  }catch(e){toast(e.message);R()}});
 document.addEventListener('submit',async e=>{if(e.target.id!=='npf')return;e.preventDefault();const f=e.target,values=Object.fromEntries(new FormData(f));for(const k of ['p','s','l'])values[k]=+values[k];try{await up('product',{product:values});toast('Producto agregado')}catch(e){toast(e.message)}});
 function exportSales(){const rows=[['Folio','Fecha','Canal','Cliente','Pago','Total MXN'],...DB.get().orders.filter(o=>o.status==='done'&&!o.demo).map(o=>[o.id,new Date(o.completedAt||o.at).toLocaleString('es-MX'),o.type,o.name,o.pay,o.total])],csv='\uFEFF'+rows.map(row=>row.map(v=>'"'+String(v).replace(/"/g,'""').replace(/^[=+@-]/,"'$&")+'"').join(',')).join('\r\n'),url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='el-horno-ventas.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-DB.on(R);R();{const b=$('#sound'),on=localStorage.getItem('horno-sound')==='on';b.setAttribute('aria-pressed',String(on));if(on)b.textContent='Sonido activado'}
+DB.on(R);R();{const b=$('#sound');if(localStorage.getItem('horno-sound')==='on')b.textContent='Silenciar avisos sonoros'}
 
 });

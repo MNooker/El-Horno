@@ -3,6 +3,7 @@ import base64
 import concurrent.futures
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -263,6 +264,14 @@ class HornoTests(unittest.TestCase):
         with core.connect() as db:
             self.assertIsNotNone(staff.staff_records(db)['payroll'][0]['paid_at'])
 
+    def test_stalled_request_is_dropped(self):
+        self.assertEqual(server.Handler.timeout,15)
+        http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+        try:
+            with patch.object(server.Handler,'timeout',1),socket.create_connection(('127.0.0.1',http.server_port),timeout=5) as sock:
+                sock.sendall(b'POST /api/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{')
+                self.assertIn(b' 400 ',sock.recv(4096).split(b'\r\n')[0])  # responde y cierra en vez de retener el hilo
+        finally:http.shutdown();http.server_close()
     def test_http_privacy_login_and_tracking(self):
         http=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler);thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(http.server_port)
         client=build_opener(HTTPCookieProcessor())
